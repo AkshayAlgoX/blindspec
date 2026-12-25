@@ -792,37 +792,114 @@ def _parse_judge_response(raw: str) -> tuple[str, str]:
     return verdict.strip(), quote
 
 
-def judge_failure(
+def build_batch_judge_prompts(
     spec_text: str,
     masked_source: str,
-    failing_test: str,
-    shrunk_counterexample: Any,
+    failures: list[TestCaseFailure],
+) -> tuple[str, str]:
+    """Build one strict Judge prompt batching all failing tests for a MaskedContract."""
+    system_prompt = (
+        "You are BlindSpec's strict Spec-Ambiguity Judge.\n"
+        "You see ONLY: (spec_text, masked_source, and for each failure id: failing_test, shrunk_counterexample).\n"
+        "For EACH failure id, classify it into EXACTLY one verdict:\n"
+        "- CONFIRMED_BUG: ONLY if an exact verbatim sentence from `spec_text` or from a "
+        "docstring/JSDoc in `masked_source` unambiguously proves the behavior on "
+        "`shrunk_counterexample` violates the specification.\n"
+        "- AMBIGUOUS_SPEC: If the spec/docstring is silent, vague, underspecified, or "
+        "does not explicitly require the test's expectation for `shrunk_counterexample`.\n"
+        "- TEST_ERROR: If the test itself is buggy, malformed, or violates stated preconditions.\n\n"
+        "Strict rules:\n"
+        "- For CONFIRMED_BUG, `spec_quote` MUST be copied verbatim (exact sentence, exact "
+        "spelling and punctuation) from `spec_text` or a docstring/JSDoc in `masked_source`.\n"
+        "- Do NOT paraphrase, summarize, or invent quotes. If you cannot copy an exact "
+        "supporting sentence, output `verdict: \"AMBIGUOUS_SPEC\"` and `spec_quote: \"\"`.\n"
+        "- Respond ONLY with a JSON array containing one object per failure id:\n"
+        '  [{"id": 0, "verdict": "CONFIRMED_BUG" | "AMBIGUOUS_SPEC" | "TEST_ERROR", "spec_quote": "..."}]'
+    )
+    failure_blocks = [
+        (
+            f"### Failure id={idx}\n"
+            f"failing_test:\n{fail.failing_test}\n\n"
+            f"shrunk_counterexample:\n{fail.shrunk_counterexample}"
+        )
+        for idx, fail in enumerate(failures)
+    ]
+    user_prompt = (
+        f"spec_text:\n{spec_text}\n\n"
+        f"masked_source:\n{masked_source}\n\n"
+        + "\n\n".join(failure_blocks)
+    )
+    return system_prompt, user_prompt
+
+
+def _parse_batch_judge_response(raw: str, expected_count: int) -> dict[int, tuple[str, str]]:
+    text = raw.strip()
+    fence_match = _FENCE_JSON_RE.search(text)
+    if fence_match:
+        text = fence_match.group(1).strip()
+
+    parsed: Any = None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        arr_start = text.find("[")
+        arr_end = text.rfind("]")
+        if arr_start != -1 and arr_end > arr_start:
+            try:
+                parsed = json.loads(text[arr_start : arr_end + 1])
+            except json.JSONDecodeError:
+                parsed = None
+        if parsed is None:
+            obj_start = text.find("{")
+            obj_end = text.rfind("}")
+            if obj_start != -1 and obj_end > obj_start:
+                try:
+                    parsed = json.loads(text[obj_start : obj_end + 1])
+                except json.JSONDecodeError:
+                    return {}
+
+    # Accept a single JSON object gracefully when judging exactly one failure.
+    if isinstance(parsed, dict) and expected_count == 1:
+        parsed = [parsed]
+
+    if not isinstance(parsed, list):
+        return {}
+
+    results: dict[int, tuple[str, str]] = {}
+    for pos, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get("id")
+        if isinstance(item_id, int) and not isinstance(item_id, bool):
+            idx = item_id
+        elif len(parsed) == expected_count:
+            idx = pos
+        else:
+            continue
+        if not (0 <= idx < expected_count):
+            continue
+        verdict = item.get("verdict")
+        quote = item.get("spec_quote")
+        if not isinstance(verdict, str):
+            results[idx] = ("AMBIGUOUS_SPEC", "")
+            continue
+        if not isinstance(quote, str):
+            quote = ""
+        results[idx] = (verdict.strip(), quote)
+    return results
+
+
+def _build_verified_failure(
     *,
     symbol: str,
-    language: str = "python",
-    llm_fn: LLMFn | None = None,
-    provider: str | None = None,
-    model: str | None = None,
-    timeout: float = 60.0,
+    failing_test: str,
+    shrunk_counterexample: Any,
+    raw_verdict: str,
+    raw_quote: str,
+    spec_text: str,
+    masked_source: str,
+    language: str,
 ) -> VerifiedFailure:
-    """Judge a single failing test strictly from the 4 blind inputs."""
-    counterexample_str = (
-        shrunk_counterexample
-        if isinstance(shrunk_counterexample, str)
-        else json.dumps(shrunk_counterexample)
-    )
-    sys_prompt, usr_prompt = build_judge_prompts(
-        spec_text,
-        masked_source,
-        failing_test,
-        counterexample_str,
-    )
-    invoke_llm: LLMFn = llm_fn or (
-        lambda sp, up: call_llm(sp, up, provider=provider, model=model, timeout=timeout)
-    )
-    raw = invoke_llm(sys_prompt, usr_prompt)
-    raw_verdict, raw_quote = _parse_judge_response(raw)
-
     quote_valid = is_exact_spec_quote(
         raw_quote,
         spec_text,
@@ -856,6 +933,87 @@ def judge_failure(
     return result  # type: ignore[return-value]
 
 
+def judge_failure(
+    spec_text: str,
+    masked_source: str,
+    failing_test: str,
+    shrunk_counterexample: Any,
+    *,
+    symbol: str,
+    language: str = "python",
+    llm_fn: LLMFn | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    timeout: float = 60.0,
+) -> VerifiedFailure:
+    """Judge a single failing test strictly from the 4 blind inputs."""
+    counterexample_str = (
+        shrunk_counterexample
+        if isinstance(shrunk_counterexample, str)
+        else json.dumps(shrunk_counterexample)
+    )
+    sys_prompt, usr_prompt = build_judge_prompts(
+        spec_text,
+        masked_source,
+        failing_test,
+        counterexample_str,
+    )
+    invoke_llm: LLMFn = llm_fn or (
+        lambda sp, up: call_llm(sp, up, provider=provider, model=model, timeout=timeout)
+    )
+    raw = invoke_llm(sys_prompt, usr_prompt)
+    raw_verdict, raw_quote = _parse_judge_response(raw)
+    return _build_verified_failure(
+        symbol=symbol,
+        failing_test=failing_test,
+        shrunk_counterexample=shrunk_counterexample,
+        raw_verdict=raw_verdict,
+        raw_quote=raw_quote,
+        spec_text=spec_text,
+        masked_source=masked_source,
+        language=language,
+    )
+
+
+def judge_failures_batch(
+    spec_text: str,
+    masked_source: str,
+    failures: list[TestCaseFailure],
+    *,
+    language: str = "python",
+    llm_fn: LLMFn | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    timeout: float = 60.0,
+) -> list[VerifiedFailure]:
+    """Judge all failing tests for one MaskedContract in a single LLM call."""
+    if not failures:
+        return []
+    sys_prompt, usr_prompt = build_batch_judge_prompts(spec_text, masked_source, failures)
+    invoke_llm: LLMFn = llm_fn or (
+        lambda sp, up: call_llm(sp, up, provider=provider, model=model, timeout=timeout)
+    )
+    raw = invoke_llm(sys_prompt, usr_prompt)
+    parsed_by_id = _parse_batch_judge_response(raw, len(failures))
+
+    results: list[VerifiedFailure] = []
+    for idx, fail in enumerate(failures):
+        raw_verdict, raw_quote = parsed_by_id.get(idx, ("AMBIGUOUS_SPEC", ""))
+        results.append(
+            _build_verified_failure(
+                symbol=fail.symbol,
+                failing_test=fail.failing_test,
+                shrunk_counterexample=fail.shrunk_counterexample,
+                raw_verdict=raw_verdict,
+                raw_quote=raw_quote,
+                spec_text=spec_text,
+                masked_source=masked_source,
+                language=language,
+            )
+        )
+    return results
+
+
 def run_and_filter(
     repo_path: str | Path,
     contract: Mapping[str, Any],
@@ -868,7 +1026,7 @@ def run_and_filter(
     model: str | None = None,
     judge_timeout: float = 60.0,
 ) -> list[VerifiedFailure]:
-    """Run generated tests against repo_path and classify every failure via Judge."""
+    """Run generated tests against repo_path and classify all failures in one batched Judge call."""
     valid = validate_masked_contract(contract)
     raw_failures = run_generated_tests(
         repo_path,
@@ -878,8 +1036,11 @@ def run_and_filter(
         python_executable=python_executable,
     )
 
-    verified: list[VerifiedFailure] = []
-    for fail in raw_failures:
+    verified_slots: list[VerifiedFailure | None] = [None] * len(raw_failures)
+    judge_indices: list[int] = []
+    to_judge: list[TestCaseFailure] = []
+
+    for idx, fail in enumerate(raw_failures):
         if fail.error_kind == "error":
             item = validate_verified_failure(
                 {
@@ -890,24 +1051,26 @@ def run_and_filter(
                     "spec_quote": "",
                 }
             )
-            verified.append(item)  # type: ignore[arg-type]
-            continue
+            verified_slots[idx] = item  # type: ignore[assignment]
+        else:
+            judge_indices.append(idx)
+            to_judge.append(fail)
 
-        judged = judge_failure(
+    if to_judge:
+        judged_batch = judge_failures_batch(
             valid["spec_text"],
             valid["masked_source"],
-            fail.failing_test,
-            fail.shrunk_counterexample,
-            symbol=fail.symbol,
+            to_judge,
             language=valid["language"],
             llm_fn=llm_fn,
             provider=provider,
             model=model,
             timeout=judge_timeout,
         )
-        verified.append(judged)
+        for slot_idx, judged_item in zip(judge_indices, judged_batch, strict=True):
+            verified_slots[slot_idx] = judged_item
 
-    return verified
+    return [item for item in verified_slots if item is not None]
 
 
 def filter_confirmed_bugs(failures: list[VerifiedFailure]) -> list[VerifiedFailure]:

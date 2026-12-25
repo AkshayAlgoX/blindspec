@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -16,9 +18,12 @@ from src.filter import (
     run_and_filter,
 )
 from src.generator import (
+    DEFAULT_MODELS,
     ContractValidationError,
     TestGenerationError,
+    _reset_llm_rate_state,
     call_llm,
+    call_llm_with_usage,
     generate_tests,
     generate_tests_with_meta,
     resolve_llm_config,
@@ -556,3 +561,212 @@ def test_llm_providers_via_env_vars(
     assert len(captured) == 1
     assert expected_url_part in captured[0].full_url
     assert "test-secret-key" not in captured[0].full_url
+
+
+def test_gemini_default_model_and_backoff_retry_and_key_rotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default Gemini model is gemini-3.5-flash-lite; 429/503 retry with backoff, Retry-After, pacing, and key rotation."""
+    assert DEFAULT_MODELS["gemini"] == "gemini-3.5-flash-lite"
+
+    for var in (
+        "BLINDSPEC_PROVIDER",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_MODEL",
+        "BLINDSPEC_MODEL",
+        "BLINDSPEC_MIN_INTERVAL_S",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    _reset_llm_rate_state()
+    monkeypatch.setenv("BLINDSPEC_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "key-a, key-b")
+    monkeypatch.setenv("BLINDSPEC_MIN_INTERVAL_S", "0")
+
+    sleeps: list[float] = []
+    seen_keys: list[str] = []
+    seen_urls: list[str] = []
+
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+
+    def _http_err(code: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+        hdrs = {"Retry-After": retry_after} if retry_after is not None else {}
+        return urllib.error.HTTPError(
+            url="https://generativelanguage.googleapis.com/v1beta/test",
+            code=code,
+            msg="err",
+            hdrs=hdrs,  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"error":"rate limited"}'),
+        )
+
+    outcomes: list[object] = [
+        _http_err(429),  # key-a -> immediate switch to key-b (no sleep)
+        _http_err(429),  # key-b -> full cycle exhausted -> sleep 6.0
+        _http_err(429, retry_after="9"),  # key-a -> immediate switch to key-b (no sleep)
+        _http_err(503),  # key-b -> sleep 12.0 (2nd backoff)
+        {"candidates": [{"content": {"parts": [{"text": "recovered"}]}}], "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3}},
+    ]
+
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 60.0) -> _FakeHTTPResponse:
+        seen_keys.append(req.headers.get("X-goog-api-key", ""))
+        seen_urls.append(req.full_url)
+        item = outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeHTTPResponse(item)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    text, pt, ct = call_llm_with_usage("sys", "usr")
+    assert text == "recovered"
+    assert (pt, ct) == (7, 3)
+    assert all("gemini-3.5-flash-lite:generateContent" in u for u in seen_urls)
+    assert seen_keys == ["key-a", "key-b", "key-a", "key-b", "key-b"]
+    assert sleeps == [6.0, 12.0]
+
+    # Verify single-key Retry-After header and default pacing (4.5s).
+    _reset_llm_rate_state()
+    sleeps.clear()
+    seen_keys.clear()
+    monkeypatch.delenv("BLINDSPEC_MIN_INTERVAL_S", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "solo-key")
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s)))
+
+    solo_outcomes: list[object] = [
+        _http_err(429, retry_after="15"),
+        {"candidates": [{"content": {"parts": [{"text": "ok1"}]}}]},
+        {"candidates": [{"content": {"parts": [{"text": "ok2"}]}}]},
+    ]
+
+    def fake_urlopen_solo(req: urllib.request.Request, timeout: float = 60.0) -> _FakeHTTPResponse:
+        seen_keys.append(req.headers.get("X-goog-api-key", ""))
+        item = solo_outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeHTTPResponse(item)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen_solo)
+    assert call_llm("s", "u") == "ok1"
+    # Second call occurs immediately at t=115.0 (last slot=115.0), so default 4.5s pacing sleeps 4.5s.
+    assert call_llm("s", "u") == "ok2"
+    assert sleeps == [15.0, 4.5]
+
+    # Verify full exponential backoff schedule (6 -> 12 -> 24 -> 48 -> 48) across 5 retries.
+    _reset_llm_rate_state()
+    sleeps.clear()
+    monkeypatch.setenv("BLINDSPEC_MIN_INTERVAL_S", "0")
+    attempts_seen = 0
+
+    def always_429(req: urllib.request.Request, timeout: float = 60.0) -> _FakeHTTPResponse:
+        nonlocal attempts_seen
+        attempts_seen += 1
+        raise _http_err(429)
+
+    monkeypatch.setattr(urllib.request, "urlopen", always_429)
+    with pytest.raises(RuntimeError, match="after 6 attempts"):
+        call_llm("s", "u")
+    assert attempts_seen == 6
+    assert sleeps == [6.0, 12.0, 24.0, 48.0, 48.0]
+
+    # Verify round-robin rotation across normal calls with 2 keys.
+    _reset_llm_rate_state()
+    sleeps.clear()
+    seen_keys.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "k1,k2")
+    monkeypatch.setenv("BLINDSPEC_MIN_INTERVAL_S", "0")
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=60.0: (
+            seen_keys.append(req.headers.get("X-goog-api-key", "")),
+            _FakeHTTPResponse({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}),
+        )[1],
+    )
+    call_llm("s", "1")
+    call_llm("s", "2")
+    call_llm("s", "3")
+    assert seen_keys == ["k1", "k2", "k1"]
+    assert sleeps == []
+
+
+def test_batched_judge_calls_llm_once_and_enforces_exact_quotes(tmp_path: Path) -> None:
+    """Multiple failing tests on one MaskedContract produce ONE Judge LLM call with per-item quote gating."""
+    (tmp_path / "calc.py").write_text(
+        "def divide(a: float, b: float) -> float:\n"
+        "    if b == 0:\n"
+        "        return 0.0\n"
+        "    return a / b\n",
+        encoding="utf-8",
+    )
+    contract = {
+        "file_path": "calc.py",
+        "language": "python",
+        "spec_text": (
+            "Divides a by b. "
+            "Must raise ZeroDivisionError when b is zero."
+        ),
+        "masked_source": "def divide(a: float, b: float) -> float:\n    ...\n",
+        "changed_symbols": ["divide"],
+    }
+    test_code = (
+        "import pytest\n"
+        "from calc import divide\n\n"
+        "def test_divide_by_zero_raises():\n"
+        "    with pytest.raises(ZeroDivisionError):\n"
+        "        divide(10, 0)\n\n"
+        "def test_divide_paraphrased_quote_rejected():\n"
+        "    assert divide(1, 2) == 999\n\n"
+        "def test_divide_missing_id_fails_safe():\n"
+        "    assert divide(4, 2) == -1\n"
+    )
+
+    judge_calls: list[str] = []
+
+    def mock_batch_judge(sys_p: str, usr_p: str) -> str:
+        judge_calls.append(usr_p)
+        assert "Failure id=0" in usr_p
+        assert "Failure id=1" in usr_p
+        assert "Failure id=2" in usr_p
+        return json.dumps(
+            [
+                {
+                    "id": 0,
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": "Must raise ZeroDivisionError when b is zero.",
+                },
+                {
+                    "id": 1,
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": "Division should equal 999 for half.",
+                },
+            ]
+        )
+
+    results = run_and_filter(
+        tmp_path,
+        contract,
+        test_code,
+        llm_fn=mock_batch_judge,
+        timeout=15.0,
+    )
+    assert len(judge_calls) == 1
+    assert len(results) == 3
+    by_test = {r["test_code"].splitlines()[0]: r for r in results}
+
+    r0 = by_test["def test_divide_by_zero_raises():"]
+    assert r0["verdict"] == "CONFIRMED_BUG"
+    assert r0["spec_quote"] == "Must raise ZeroDivisionError when b is zero."
+
+    r1 = by_test["def test_divide_paraphrased_quote_rejected():"]
+    assert r1["verdict"] == "AMBIGUOUS_SPEC"
+    assert r1["spec_quote"] == ""
+
+    r2 = by_test["def test_divide_missing_id_fails_safe():"]
+    assert r2["verdict"] == "AMBIGUOUS_SPEC"
+    assert r2["spec_quote"] == ""
+
+    confirmed = filter_confirmed_bugs(results)
+    assert len(confirmed) == 1
+    assert confirmed[0]["symbol"] == "divide"

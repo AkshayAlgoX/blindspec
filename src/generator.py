@@ -10,6 +10,8 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import importlib.util
 import json
 import os
@@ -18,6 +20,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from typing import Any
 import urllib.error
 import urllib.request
@@ -33,7 +37,7 @@ except ImportError:  # pragma: no cover - optional dependency fallback
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "contracts" / "schema.json"
 
 DEFAULT_MODELS = {
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.5-flash-lite",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-sonnet-4-20250514",
 }
@@ -43,6 +47,15 @@ DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com",
 }
+
+DEFAULT_GEMINI_MIN_INTERVAL_S = 4.5
+RETRYABLE_HTTP_CODES = frozenset({429, 503})
+MAX_LLM_RETRIES = 5
+BACKOFF_SCHEDULE_S = (6.0, 12.0, 24.0, 48.0)
+
+_rate_limit_lock = threading.Lock()
+_gemini_key_cursor = 0
+_last_request_slots: dict[tuple[str, str], float] = {}
 
 _TS_SUFFIXES = (".tsx", ".ts", ".mts", ".cts")
 _VALID_LANGUAGES = frozenset({"python", "typescript"})
@@ -97,6 +110,7 @@ class LLMConfig:
     api_key: str
     model: str
     base_url: str
+    api_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -316,11 +330,95 @@ def validate_verified_failure(failure: Any) -> dict[str, Any]:
     }
 
 
+def _parse_api_keys(raw: str) -> list[str]:
+    """Split a comma-separated API key string into clean non-empty keys."""
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _reset_llm_rate_state() -> None:
+    """Reset round-robin key index and pacing state (intended for tests)."""
+    global _gemini_key_cursor
+    with _rate_limit_lock:
+        _gemini_key_cursor = 0
+        _last_request_slots.clear()
+
+
+def _pick_starting_key_index(provider: str, num_keys: int) -> int:
+    global _gemini_key_cursor
+    if provider != "gemini" or num_keys <= 1:
+        return 0
+    with _rate_limit_lock:
+        idx = _gemini_key_cursor % num_keys
+        _gemini_key_cursor = (_gemini_key_cursor + 1) % num_keys
+        return idx
+
+
+def _resolve_min_interval_s(provider: str) -> float:
+    raw = os.environ.get("BLINDSPEC_MIN_INTERVAL_S")
+    if raw is not None and raw.strip():
+        try:
+            return max(0.0, float(raw.strip()))
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid BLINDSPEC_MIN_INTERVAL_S value: {raw!r}") from exc
+    if provider == "gemini":
+        return DEFAULT_GEMINI_MIN_INTERVAL_S
+    return 0.0
+
+
+def _pace_request(provider: str, api_key: str, min_interval_s: float) -> None:
+    if min_interval_s <= 0.0:
+        return
+    slot_key = (provider, api_key)
+    with _rate_limit_lock:
+        now = time.monotonic()
+        last = _last_request_slots.get(slot_key)
+        if last is None:
+            wait_s = 0.0
+            _last_request_slots[slot_key] = now
+        else:
+            target = last + min_interval_s
+            wait_s = max(0.0, target - now)
+            _last_request_slots[slot_key] = max(now, target)
+    if wait_s > 0.0:
+        time.sleep(wait_s)
+
+
+def _parse_retry_after(headers: Any) -> float | None:
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After")
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = (dt - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, delta)
+
+
+class _RetryableHTTPError(RuntimeError):
+    def __init__(self, code: int, detail: str, retry_after: float | None = None) -> None:
+        super().__init__(f"HTTP {code}: {detail}")
+        self.code = code
+        self.detail = detail
+        self.retry_after = retry_after
+
+
 def resolve_llm_config(
     provider: str | None = None,
     model: str | None = None,
 ) -> LLMConfig:
-    """Resolve LLM provider, API key, model, and base URL from environment vars."""
+    """Resolve LLM provider, API key(s), model, and base URL from environment vars."""
     selected = (provider or os.environ.get("BLINDSPEC_PROVIDER") or "").strip().lower()
 
     if not selected:
@@ -343,13 +441,14 @@ def resolve_llm_config(
         )
 
     if selected == "gemini":
-        api_key = (
-            os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-        ).strip()
-        if not api_key:
+        raw_keys = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        keys = _parse_api_keys(raw_keys)
+        if not keys:
             raise RuntimeError(
                 "Gemini provider selected, but GEMINI_API_KEY / GOOGLE_API_KEY is not set."
             )
+        api_key = keys[0]
+        api_keys = tuple(keys)
         resolved_model = (
             model
             or os.environ.get("GEMINI_MODEL")
@@ -363,6 +462,7 @@ def resolve_llm_config(
         api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
         if not api_key:
             raise RuntimeError("OpenAI provider selected, but OPENAI_API_KEY is not set.")
+        api_keys = (api_key,)
         resolved_model = (
             model
             or os.environ.get("OPENAI_MODEL")
@@ -378,6 +478,7 @@ def resolve_llm_config(
             raise RuntimeError(
                 "Anthropic provider selected, but ANTHROPIC_API_KEY is not set."
             )
+        api_keys = (api_key,)
         resolved_model = (
             model
             or os.environ.get("ANTHROPIC_MODEL")
@@ -393,6 +494,7 @@ def resolve_llm_config(
         api_key=api_key,
         model=resolved_model,
         base_url=base_url,
+        api_keys=api_keys,
     )
 
 
@@ -414,6 +516,9 @@ def _post_json(
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
+        if exc.code in RETRYABLE_HTTP_CODES:
+            retry_after = _parse_retry_after(getattr(exc, "headers", None))
+            raise _RetryableHTTPError(exc.code, detail, retry_after=retry_after) from exc
         raise RuntimeError(f"LLM HTTP {exc.code} from {url}: {detail}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"LLM network error calling {url}: {exc.reason}") from exc
@@ -425,6 +530,52 @@ def _post_json(
     if not isinstance(parsed, dict):
         raise RuntimeError("LLM returned unexpected non-object JSON payload.")
     return parsed
+
+
+def _post_json_with_retry(
+    url: str,
+    headers_builder: Callable[[str], dict[str, str]],
+    payload: dict[str, Any],
+    *,
+    timeout: float,
+    provider: str,
+    api_keys: list[str],
+    min_interval_s: float,
+    max_retries: int = MAX_LLM_RETRIES,
+) -> dict[str, Any]:
+    """POST JSON with pacing, round-robin Gemini key rotation, and 429/503 exponential backoff."""
+    keys = api_keys or [""]
+    key_idx = _pick_starting_key_index(provider, len(keys))
+    keys_tried_in_round = 0
+    backoff_attempt = 0
+
+    for attempt in range(max_retries + 1):
+        active_key = keys[key_idx]
+        _pace_request(provider, active_key, min_interval_s)
+        try:
+            return _post_json(url, headers_builder(active_key), payload, timeout=timeout)
+        except _RetryableHTTPError as exc:
+            if attempt >= max_retries:
+                raise RuntimeError(
+                    f"LLM HTTP {exc.code} from {url} after {max_retries + 1} attempts: {exc.detail}"
+                ) from exc
+            keys_tried_in_round += 1
+            if exc.code == 429 and len(keys) > 1 and keys_tried_in_round < len(keys):
+                # Switch immediately to the next Gemini key before falling back to sleep.
+                key_idx = (key_idx + 1) % len(keys)
+                continue
+            if exc.code == 429 and len(keys) > 1:
+                key_idx = (key_idx + 1) % len(keys)
+                keys_tried_in_round = 0
+            wait_s = (
+                exc.retry_after
+                if exc.retry_after is not None
+                else BACKOFF_SCHEDULE_S[min(backoff_attempt, len(BACKOFF_SCHEDULE_S) - 1)]
+            )
+            backoff_attempt += 1
+            time.sleep(wait_s)
+
+    raise RuntimeError(f"LLM request to {url} exhausted retries unexpectedly.")
 
 
 def call_llm_with_usage(
@@ -440,16 +591,25 @@ def call_llm_with_usage(
     """Call Gemini, OpenAI, or Anthropic REST API and return (text, prompt_tokens, completion_tokens)."""
     cfg = resolve_llm_config(provider=provider, model=model)
     base_url = api_base.rstrip("/") if api_base else cfg.base_url
+    min_interval_s = _resolve_min_interval_s(cfg.provider)
+    keys = list(cfg.api_keys) if cfg.api_keys else [cfg.api_key]
 
     if cfg.provider == "gemini":
         url = f"{base_url}/models/{cfg.model}:generateContent"
-        headers = {"x-goog-api-key": cfg.api_key}
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {"temperature": temperature},
         }
-        data = _post_json(url, headers, payload, timeout=timeout)
+        data = _post_json_with_retry(
+            url,
+            lambda k: {"x-goog-api-key": k},
+            payload,
+            timeout=timeout,
+            provider=cfg.provider,
+            api_keys=keys,
+            min_interval_s=min_interval_s,
+        )
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
@@ -458,7 +618,6 @@ def call_llm_with_usage(
         completion_tokens = int(usage.get("candidatesTokenCount", 0))
     elif cfg.provider == "openai":
         url = f"{base_url}/chat/completions"
-        headers = {"Authorization": f"Bearer {cfg.api_key}"}
         payload = {
             "model": cfg.model,
             "temperature": temperature,
@@ -467,7 +626,15 @@ def call_llm_with_usage(
                 {"role": "user", "content": user_prompt},
             ],
         }
-        data = _post_json(url, headers, payload, timeout=timeout)
+        data = _post_json_with_retry(
+            url,
+            lambda k: {"Authorization": f"Bearer {k}"},
+            payload,
+            timeout=timeout,
+            provider=cfg.provider,
+            api_keys=keys,
+            min_interval_s=min_interval_s,
+        )
         choices = data.get("choices") or []
         message = choices[0].get("message") or {} if choices else {}
         content = message.get("content", "")
@@ -477,10 +644,6 @@ def call_llm_with_usage(
         completion_tokens = int(usage.get("completion_tokens", 0))
     else:
         url = f"{base_url}/v1/messages"
-        headers = {
-            "x-api-key": cfg.api_key,
-            "anthropic-version": "2023-06-01",
-        }
         payload = {
             "model": cfg.model,
             "max_tokens": 4096,
@@ -488,7 +651,18 @@ def call_llm_with_usage(
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
-        data = _post_json(url, headers, payload, timeout=timeout)
+        data = _post_json_with_retry(
+            url,
+            lambda k: {
+                "x-api-key": k,
+                "anthropic-version": "2023-06-01",
+            },
+            payload,
+            timeout=timeout,
+            provider=cfg.provider,
+            api_keys=keys,
+            min_interval_s=min_interval_s,
+        )
         blocks = data.get("content") or []
         text = "".join(
             b.get("text", "")
