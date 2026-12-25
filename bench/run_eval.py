@@ -61,6 +61,7 @@ from masking import (  # noqa: E402
     validate_verified_failure,
     verify_spec_quote,
 )
+from sandbox_runner import DEFAULT_CACHE_DIR, read_files_from_cache  # noqa: E402
 
 ALL_CONDITIONS = ("C1", "C2", "C3", "C4")
 CONDITION_LABELS = {
@@ -295,12 +296,12 @@ def run_sandbox_check(
     task: dict[str, Any],
     test_code: str,
     side: str,
-) -> tuple[bool, str]:
-    """Execute generated test code against buggy or fixed commit via user-provided --sandbox-cmd.
+) -> tuple[str, str]:
+    """Execute generated test code against buggy or fixed commit via --sandbox-cmd.
 
-    Contract for --sandbox-cmd:
-      Receives format placeholders {task_json}, {test_file}, {side}, {language}.
-      Must exit 0 when the generated test PASSES, non-zero when it FAILS.
+    Parses structured JSON stdout `{status: "pass"|"fail"|"error", stdout, stderr, runtime_s}`
+    when emitted by `bench/sandbox_runner.py`, falling back to exit codes for custom runners
+    (0=pass, 1=fail, other=error).
     """
     ext = ".py" if task["language"] == "python" else ".test.ts"
     with tempfile.TemporaryDirectory(prefix="blindspec_eval_") as tmp:
@@ -320,10 +321,30 @@ def run_sandbox_check(
             shell=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=180,
         )
-        output = (proc.stdout + "\n" + proc.stderr).strip()
-        return proc.returncode == 0, output[:4000]
+        raw_stdout = (proc.stdout or "").strip()
+        raw_stderr = (proc.stderr or "").strip()
+        try:
+            payload = json.loads(raw_stdout.splitlines()[-1]) if raw_stdout else None
+        except json.JSONDecodeError:
+            payload = None
+
+        if isinstance(payload, dict) and payload.get("status") in {"pass", "fail", "error"}:
+            status = str(payload["status"])
+            combined = "\n".join(
+                part for part in (str(payload.get("stdout", "")), str(payload.get("stderr", ""))) if part
+            ).strip()
+            return status, combined[:4000]
+
+        output = (raw_stdout + "\n" + raw_stderr).strip()
+        if proc.returncode == 0:
+            return "pass", output[:4000]
+        if proc.returncode == 1:
+            return "fail", output[:4000]
+        return "error", output[:4000]
 
 
 def load_completed_keys(log_dir: Path) -> set[tuple[str, str]]:
@@ -526,6 +547,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Path to contracts/schema.json.",
     )
     parser.add_argument(
+        "--repo-cache-dir",
+        type=Path,
+        default=DEFAULT_CACHE_DIR,
+        help="Bare git repo cache directory for full-file AST masking (default: bench/.repo_cache).",
+    )
+    parser.add_argument(
+        "--clone-for-masking",
+        action="store_true",
+        help="Clone missing repos into --repo-cache-dir before masking (auto-enabled in live mode).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help=(
@@ -615,7 +647,23 @@ def main(argv: list[str] | None = None) -> int:
         lang = task["language"]
         spec_text = str(task.get("problem_statement") or "")
         t_mask0 = time.perf_counter()
-        mask_results = build_masked_contracts(task, schema)
+        target_files = list(task.get("source_files") or [])
+        full_sources: dict[str, str] = {}
+        if target_files and task.get("repo") and task.get("base_commit"):
+            try:
+                full_sources = read_files_from_cache(
+                    str(task["repo"]),
+                    str(task["base_commit"]),
+                    target_files,
+                    cache_dir=args.repo_cache_dir,
+                    clone_if_missing=(args.clone_for_masking or not args.dry_run),
+                )
+            except Exception as exc:
+                print(
+                    f"[warn] Could not read full checked-out files for {iid}: {exc}; falling back to hunk masking.",
+                    file=sys.stderr,
+                )
+        mask_results = build_masked_contracts(task, schema, full_sources=full_sources or None)
         mask_time_s = time.perf_counter() - t_mask0
         contracts = [mr.contract for mr in mask_results]
         primary_symbol = contracts[0]["changed_symbols"][0] if contracts[0]["changed_symbols"] else "target"
@@ -701,64 +749,73 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         test_code = extract_code_block(raw_resp, lang)
                         test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                        buggy_pass, buggy_out = run_sandbox_check(
+                        buggy_status, buggy_out = run_sandbox_check(
                             args.sandbox_cmd, task, test_code, side="buggy"
                         )
-                        fixed_pass, fixed_out = run_sandbox_check(
+                        fixed_status, fixed_out = run_sandbox_check(
                             args.sandbox_cmd, task, test_code, side="fixed"
                         )
-                        f2p_catch = not buggy_pass
-                        p2f_fp = not fixed_pass
-                        if cond == "C3":
-                            c3_state = {
-                                "test_code": test_code,
-                                "buggy_pass": buggy_pass,
-                                "fixed_pass": fixed_pass,
-                                "failure_summary": (
-                                    buggy_out if not buggy_pass else (fixed_out if not fixed_pass else "ALL_PASSED")
-                                ),
-                                "prompt_tokens": prompt_tokens,
-                                "completion_tokens": completion_tokens,
-                                "est_prompt_tokens": est_prompt_tokens,
-                            }
+                        if buggy_status == "error" or fixed_status == "error":
+                            eval_status = "error"
+                            error_msg = f"sandbox error (buggy={buggy_status}, fixed={fixed_status}): {buggy_out or fixed_out}"[:1000]
+                        else:
+                            buggy_pass = buggy_status == "pass"
+                            fixed_pass = fixed_status == "pass"
+                            f2p_catch = not buggy_pass
+                            p2f_fp = not fixed_pass
+                            if cond == "C3":
+                                c3_state = {
+                                    "test_code": test_code,
+                                    "buggy_pass": buggy_pass,
+                                    "fixed_pass": fixed_pass,
+                                    "failure_summary": (
+                                        buggy_out if not buggy_pass else (fixed_out if not fixed_pass else "ALL_PASSED")
+                                    ),
+                                    "prompt_tokens": prompt_tokens,
+                                    "completion_tokens": completion_tokens,
+                                    "est_prompt_tokens": est_prompt_tokens,
+                                }
                     else:  # C4: C3 + Spec-Ambiguity Filter
                         test_code = c3_state.get("test_code", "")
                         test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                        c3_buggy_pass = bool(c3_state.get("buggy_pass", True))
-                        c3_fixed_pass = bool(c3_state.get("fixed_pass", True))
                         prompt_tokens = int(c3_state.get("prompt_tokens", 0))
                         completion_tokens = int(c3_state.get("completion_tokens", 0))
                         est_prompt_tokens += int(c3_state.get("est_prompt_tokens", 0))
-
-                        if c3_buggy_pass and c3_fixed_pass:
-                            # No failure to filter.
-                            f2p_catch = False
-                            p2f_fp = False
-                            verdict = None
+                        if not c3_state or "buggy_pass" not in c3_state:
+                            eval_status = "error"
+                            error_msg = "C3 did not complete cleanly; skipping C4 filter."
                         else:
-                            raw_resp, filter_prompt_tokens, filter_completion_tokens = call_llm(
-                                provider, api_base, model, sys_prompt, user_prompt
-                            )
-                            prompt_tokens += filter_prompt_tokens
-                            completion_tokens += filter_completion_tokens
-                            parsed_text = extract_code_block(raw_resp, "json")
-                            verified_failure_obj = json.loads(parsed_text)
-                            vf_errors = validate_verified_failure(verified_failure_obj, schema)
-                            schema_errors.extend(vf_errors)
-                            masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
-                            quote_verified = verify_spec_quote(
-                                str(verified_failure_obj.get("spec_quote", "")),
-                                spec_text,
-                                masked_joined,
-                                language=lang,
-                            )
-                            raw_verdict = str(verified_failure_obj.get("verdict", "AMBIGUOUS_SPEC"))
-                            if raw_verdict == "CONFIRMED_BUG" and not quote_verified:
-                                raw_verdict = "AMBIGUOUS_SPEC"
-                            verdict = raw_verdict
-                            reported = verdict == "CONFIRMED_BUG"
-                            f2p_catch = reported and (not c3_buggy_pass)
-                            p2f_fp = reported and (not c3_fixed_pass)
+                            c3_buggy_pass = bool(c3_state["buggy_pass"])
+                            c3_fixed_pass = bool(c3_state["fixed_pass"])
+                            if c3_buggy_pass and c3_fixed_pass:
+                                # No failure to filter.
+                                f2p_catch = False
+                                p2f_fp = False
+                                verdict = None
+                            else:
+                                raw_resp, filter_prompt_tokens, filter_completion_tokens = call_llm(
+                                    provider, api_base, model, sys_prompt, user_prompt
+                                )
+                                prompt_tokens += filter_prompt_tokens
+                                completion_tokens += filter_completion_tokens
+                                parsed_text = extract_code_block(raw_resp, "json")
+                                verified_failure_obj = json.loads(parsed_text)
+                                vf_errors = validate_verified_failure(verified_failure_obj, schema)
+                                schema_errors.extend(vf_errors)
+                                masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
+                                quote_verified = verify_spec_quote(
+                                    str(verified_failure_obj.get("spec_quote", "")),
+                                    spec_text,
+                                    masked_joined,
+                                    language=lang,
+                                )
+                                raw_verdict = str(verified_failure_obj.get("verdict", "AMBIGUOUS_SPEC"))
+                                if raw_verdict == "CONFIRMED_BUG" and not quote_verified:
+                                    raw_verdict = "AMBIGUOUS_SPEC"
+                                verdict = raw_verdict
+                                reported = verdict == "CONFIRMED_BUG"
+                                f2p_catch = reported and (not c3_buggy_pass)
+                                p2f_fp = reported and (not c3_fixed_pass)
                 except Exception as exc:
                     eval_status = "error"
                     error_msg = str(exc)

@@ -1,0 +1,9 @@
+tree-sitter>=0.23
+tree-sitter-python>=0.23
+tree-sitter-typescript>=0.23
+pytest>=8.0
+hypothesis>=6.0
+datasets>=2.18
+openai>=1.0
+anthropic>=0.25
+google-genai>=0.1

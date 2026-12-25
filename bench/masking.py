@@ -549,13 +549,27 @@ def mask_typescript_hunk(hunk: DiffHunk, is_tsx: bool) -> tuple[str, list[str], 
 
 
 def build_masked_contracts(
-    task: dict[str, Any], schema: dict[str, Any]
+    task: dict[str, Any],
+    schema: dict[str, Any],
+    full_sources: dict[str, str] | None = None,
 ) -> list[MaskResult]:
-    """Build schema-validated MaskedContract objects for all changed source files in task."""
+    """Build schema-validated MaskedContract objects for all changed source files in task.
+
+    When `full_sources` maps repo-relative POSIX file paths to the full checked-out
+    file contents at `base_commit`, feeds those full files directly into
+    `src.masker.mask_from_diff` to achieve real `ast_body_mask`.
+    """
     language = task["language"]
     spec_text = str(task.get("problem_statement") or "").strip()
     source_files = set(task.get("source_files") or [])
-    file_diffs = parse_unified_diff(str(task.get("patch") or ""))
+    raw_patch = str(task.get("patch") or "")
+    file_diffs = parse_unified_diff(raw_patch)
+    norm_full_sources = (
+        {k.replace("\\", "/").lstrip("/"): v for k, v in full_sources.items()}
+        if full_sources
+        else {}
+    )
+    reversed_patch = reverse_unified_diff(raw_patch) if norm_full_sources else ""
 
     results: list[MaskResult] = []
     for fdiff in file_diffs:
@@ -565,6 +579,30 @@ def build_masked_contracts(
             continue
         if language == "typescript" and not fdiff.file_path.endswith((".ts", ".tsx")):
             continue
+
+        norm_path = fdiff.file_path.replace("\\", "/").lstrip("/")
+        if norm_path in norm_full_sources:
+            full_contracts = bs_masker.mask_from_diff(
+                reversed_patch, spec_text, {norm_path: norm_full_sources[norm_path]}
+            )
+            if full_contracts:
+                candidate = full_contracts[0]
+                if not candidate["changed_symbols"]:
+                    hunk_syms = [
+                        s
+                        for h in fdiff.hunks
+                        for s in ([_extract_hunk_symbol(h.context, language)] if _extract_hunk_symbol(h.context, language) else [])
+                    ]
+                    candidate["changed_symbols"] = list(dict.fromkeys(hunk_syms)) or [Path(norm_path).stem]
+                if not validate_masked_contract(candidate, schema):
+                    results.append(
+                        MaskResult(
+                            contract=candidate,
+                            mask_mode="ast_body_mask",
+                            hunk_count=len(fdiff.hunks),
+                        )
+                    )
+                    continue
 
         masked_parts: list[str] = []
         all_symbols: list[str] = []
@@ -592,7 +630,7 @@ def build_masked_contracts(
             all_symbols.append(stem)
 
         contract = {
-            "file_path": fdiff.file_path.replace("\\", "/"),
+            "file_path": norm_path,
             "language": language,
             "spec_text": spec_text,
             "masked_source": "\n\n".join(masked_parts),

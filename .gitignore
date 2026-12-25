@@ -5,3 +5,4 @@ __pycache__/
 .hypothesis/
 bench/data/*.jsonl
 bench/logs/
+bench/.repo_cache/
