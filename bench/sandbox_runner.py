@@ -402,6 +402,53 @@ def _resolve_django_labels(task: dict[str, Any], patch_files: list[str]) -> list
     ]
 
 
+_DJANGO_BOOTSTRAP_CONFTEST = '''"""Auto-generated BlindSpec Django bootstrap for standalone pytest files."""
+import django
+from django.conf import settings
+
+if not settings.configured:
+    settings.configure(
+        DEBUG=True,
+        SECRET_KEY="blindspec-test-key",
+        DATABASES={
+            "default": {
+                "ENGINE": "django.db.backends.sqlite3",
+                "NAME": ":memory:",
+            }
+        },
+        INSTALLED_APPS=[
+            "django.contrib.contenttypes",
+            "django.contrib.auth",
+            "django.contrib.admin",
+            "django.contrib.sessions",
+            "django.contrib.messages",
+            "django.contrib.staticfiles",
+        ],
+        TEMPLATES=[
+            {
+                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "DIRS": [],
+                "APP_DIRS": True,
+                "OPTIONS": {
+                    "context_processors": [
+                        "django.template.context_processors.debug",
+                        "django.template.context_processors.request",
+                        "django.contrib.auth.context_processors.auth",
+                        "django.contrib.messages.context_processors.messages",
+                    ]
+                },
+            }
+        ],
+        MIDDLEWARE=[],
+        ROOT_URLCONF="",
+        USE_TZ=True,
+        DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
+    )
+
+django.setup()
+'''
+
+
 def _run_python_local(
     python_exe: str,
     worktree: Path,
@@ -459,6 +506,14 @@ def _run_python_local(
         else:
             local_test = tmp_path / test_file.name
             shutil.copyfile(test_file, local_test)
+            is_django = (
+                task.get("repo") == "django/django"
+                or (worktree / "django" / "conf").is_dir()
+            )
+            if is_django:
+                (tmp_path / "conftest.py").write_text(
+                    _DJANGO_BOOTSTRAP_CONFTEST, encoding="utf-8"
+                )
             cmd = [
                 python_exe,
                 "-m",

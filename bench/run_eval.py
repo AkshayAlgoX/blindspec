@@ -177,6 +177,7 @@ def build_prompt_for_condition(
     mask_results: list[MaskResult],
     c3_test_code: str = "",
     c3_failure_summary: str = "",
+    full_sources: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) for the given condition."""
     language = task["language"]
@@ -184,12 +185,44 @@ def build_prompt_for_condition(
     spec_text = str(task.get("problem_statement") or "").strip()
 
     if condition == "C1":
+        framework = "pytest" if language == "python" else "vitest/jest"
+        norm_sources = (
+            {k.replace("\\", "/").lstrip("/"): v for k, v in full_sources.items()}
+            if full_sources
+            else {}
+        )
+        matched_files = [
+            (c["file_path"], norm_sources[c["file_path"]])
+            for c in contracts
+            if c["file_path"] in norm_sources
+        ]
+        if matched_files:
+            # Fair scope parity with C2/C3: full unmasked buggy source files, not a localized diff hunk.
+            system = (
+                "You are a software testing engineer. Write executable regression unit tests "
+                "that expose the bug described by the specification using the provided full source file(s)."
+            )
+            file_blocks = "\n\n".join(
+                f"### `{fp}`\n```{language}\n{src}\n```" for fp, src in matched_files
+            )
+            symbols = [s for c in contracts for s in c["changed_symbols"]]
+            symbols_line = f"Changed symbols: {', '.join(symbols)}\n\n" if symbols else ""
+            user = (
+                f"Language: {language} ({framework})\n"
+                f"Task ID: {task['instance_id']}\n"
+                f"Repository: {task['repo']}\n\n"
+                f"{symbols_line}"
+                f"## Specification\n{spec_text}\n\n"
+                f"## Full Buggy Source Files\n{file_blocks}\n\n"
+                "Return ONLY a single runnable test file inside a fenced code block."
+            )
+            return system, user
+
         buggy_diff = reverse_unified_diff(str(task.get("patch") or ""))
         system = (
             "You are a software testing engineer. Write executable regression unit tests "
             "that expose the bug described by the specification using the provided buggy diff."
         )
-        framework = "pytest" if language == "python" else "vitest/jest"
         user = (
             f"Language: {language} ({framework})\n"
             f"Task ID: {task['instance_id']}\n"
@@ -369,11 +402,16 @@ def run_sandbox_check(
         return "error", output[:4000]
 
 
-def load_completed_keys(log_dir: Path) -> set[tuple[str, str]]:
+def load_completed_keys(log_dir: Path, *, mode: str = "live") -> set[tuple[str, str]]:
+    """Return (instance_id, condition) pairs already completed in the SAME mode.
+
+    Never reuses `dry_run` entries when running in `live` mode.
+    """
     completed: set[tuple[str, str]] = set()
     tasks_dir = log_dir / "tasks"
     if not tasks_dir.exists():
         return completed
+    expected_status = "ok" if mode == "live" else "dry_run"
     for path in tasks_dir.glob("*.jsonl"):
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -382,9 +420,131 @@ def load_completed_keys(log_dir: Path) -> set[tuple[str, str]]:
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if rec.get("eval_status") in ("ok", "dry_run"):
+            if rec.get("mode") == mode and rec.get("eval_status") == expected_status:
                 completed.add((str(rec.get("instance_id")), str(rec.get("condition"))))
     return completed
+
+
+def _is_repairable_error(error_text: str) -> bool:
+    """Return True if a sandbox error looks like a test syntax/import/collection mistake."""
+    if not error_text:
+        return False
+    markers = (
+        "SyntaxError",
+        "IndentationError",
+        "ImportError",
+        "ModuleNotFoundError",
+        "NameError",
+        "ERROR collecting",
+        "AttributeError",
+        "TypeError",
+        "ImproperlyConfigured",
+    )
+    return any(marker in error_text for marker in markers)
+
+
+def _generate_with_repair(
+    *,
+    condition: str,
+    provider: str,
+    api_base: str | None,
+    model: str,
+    sys_prompt: str,
+    user_prompt: str,
+    task: dict[str, Any],
+    contracts: list[dict[str, Any]],
+    lang: str,
+    is_tsx: bool,
+    sandbox_cmd: str,
+    max_retries: int = 2,
+) -> tuple[str, bool, str, str, str, str, int, int, int]:
+    """Generate test code, auto-repairing syntax/import/collection errors up to max_retries.
+
+    Returns (test_code, syntax_ok, buggy_status, buggy_out, fixed_status, fixed_out,
+             prompt_tokens, completion_tokens, repair_attempts).
+    """
+    total_pt = 0
+    total_ct = 0
+    repair_attempts = 0
+    cur_sys = sys_prompt
+    cur_user = user_prompt
+    test_code = ""
+    test_syntax_ok = False
+    buggy_status = "error"
+    buggy_out = ""
+    fixed_status = "error"
+    fixed_out = ""
+
+    for attempt in range(max_retries + 1):
+        raw_resp, pt, ct = call_llm(provider, api_base, model, cur_sys, cur_user)
+        total_pt += pt
+        total_ct += ct
+        test_code = extract_code_block(raw_resp, lang)
+        test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
+
+        if not test_syntax_ok:
+            err_msg = f"SyntaxError: generated {lang} test failed tree-sitter syntax validation."
+            if lang == "python":
+                try:
+                    compile(test_code, "<generated_test>", "exec")
+                except SyntaxError as exc:
+                    err_msg = f"SyntaxError: {exc.msg} (line {exc.lineno}, col {exc.offset})"
+            if attempt >= max_retries:
+                buggy_status, buggy_out = "error", err_msg
+                fixed_status, fixed_out = "error", err_msg
+                break
+            repair_attempts += 1
+            cur_sys = (
+                f"{sys_prompt}\n\n"
+                "Repair ONLY the syntax or import error in the previous test file while "
+                "preserving all assertions and coverage. Return ONLY a single code block."
+            )
+            cur_user = (
+                f"{user_prompt}\n\n"
+                f"Previous generated tests:\n```{lang}\n{test_code}\n```\n\n"
+                f"Error to fix:\n{err_msg}"
+            )
+            continue
+
+        buggy_status, buggy_out = run_sandbox_check(sandbox_cmd, task, test_code, side="buggy")
+        fixed_status, fixed_out = run_sandbox_check(sandbox_cmd, task, test_code, side="fixed")
+
+        if buggy_status != "error" and fixed_status != "error":
+            break
+
+        combined_err = buggy_out if buggy_status == "error" else fixed_out
+        if attempt >= max_retries or not _is_repairable_error(combined_err):
+            break
+
+        repair_attempts += 1
+        safe_err = combined_err[:2000]
+        if condition in ("C2", "C3") and contracts:
+            cur_sys, cur_user = bs_generator.build_repair_prompts(
+                contracts[0], test_code, safe_err
+            )
+        else:
+            cur_sys = (
+                f"{sys_prompt}\n\n"
+                "Repair ONLY the syntax, import, or setup error in the previous test file "
+                "while preserving assertions. Return ONLY a single code block."
+            )
+            cur_user = (
+                f"{user_prompt}\n\n"
+                f"Previous generated tests:\n```{lang}\n{test_code}\n```\n\n"
+                f"Error to fix:\n{safe_err}"
+            )
+
+    return (
+        test_code,
+        test_syntax_ok,
+        buggy_status,
+        buggy_out,
+        fixed_status,
+        fixed_out,
+        total_pt,
+        total_ct,
+        repair_attempts,
+    )
 
 
 def append_task_log(log_dir: Path, instance_id: str, record: dict[str, Any]) -> Path:
@@ -397,7 +557,13 @@ def append_task_log(log_dir: Path, instance_id: str, record: dict[str, Any]) -> 
     return path
 
 
-def collect_latest_records(log_dir: Path, task_ids: set[str], conditions: list[str]) -> list[dict[str, Any]]:
+def collect_latest_records(
+    log_dir: Path,
+    task_ids: set[str],
+    conditions: list[str],
+    *,
+    mode: str | None = None,
+) -> list[dict[str, Any]]:
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     tasks_dir = log_dir / "tasks"
     if not tasks_dir.exists():
@@ -410,6 +576,8 @@ def collect_latest_records(log_dir: Path, task_ids: set[str], conditions: list[s
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if mode is not None and rec.get("mode") != mode:
                 continue
             key = (str(rec.get("instance_id")), str(rec.get("condition")))
             if key[0] in task_ids and key[1] in cond_set:
@@ -659,8 +827,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: no tasks loaded.", file=sys.stderr)
         return 1
 
-    # Fresh dry-run overwrites stale task logs for selected tasks only if not resuming.
-    completed = load_completed_keys(args.log_dir) if args.resume else set()
+    # Fresh run overwrites stale task logs for selected tasks only if not resuming.
+    completed = load_completed_keys(args.log_dir, mode=mode) if args.resume else set()
     if not args.resume:
         tasks_dir = args.log_dir / "tasks"
         if tasks_dir.exists():
@@ -711,7 +879,11 @@ def main(argv: list[str] | None = None) -> int:
         c3_state: dict[str, Any] = {}
 
         for cond in conditions:
-            if args.resume and (iid, cond) in completed:
+            # In live resume mode, still run C3 if its paired C4 ablation is incomplete.
+            skip_for_resume = args.resume and (iid, cond) in completed
+            if skip_for_resume and cond == "C3" and "C4" in conditions and (iid, "C4") not in completed:
+                skip_for_resume = False
+            if skip_for_resume:
                 continue
 
             t0 = time.perf_counter()
@@ -722,6 +894,7 @@ def main(argv: list[str] | None = None) -> int:
                 mask_results,
                 c3_test_code=c3_state.get("test_code", ""),
                 c3_failure_summary=c3_state.get("failure_summary", ""),
+                full_sources=full_sources or None,
             )
             full_prompt = sys_prompt + "\n\n" + user_prompt
             est_prompt_tokens = estimate_tokens(full_prompt)
@@ -745,6 +918,7 @@ def main(argv: list[str] | None = None) -> int:
             eval_status = "dry_run" if args.dry_run else "ok"
             error_msg = ""
             test_code = ""
+            repair_attempts = 0
             verified_failure_obj: dict[str, Any] | None = None
 
             if args.dry_run:
@@ -777,16 +951,29 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 try:
                     if cond in ("C1", "C2", "C3"):
-                        raw_resp, prompt_tokens, completion_tokens = call_llm(
-                            provider, api_base, model, sys_prompt, user_prompt
-                        )
-                        test_code = extract_code_block(raw_resp, lang)
-                        test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                        buggy_status, buggy_out = run_sandbox_check(
-                            args.sandbox_cmd, task, test_code, side="buggy"
-                        )
-                        fixed_status, fixed_out = run_sandbox_check(
-                            args.sandbox_cmd, task, test_code, side="fixed"
+                        (
+                            test_code,
+                            test_syntax_ok,
+                            buggy_status,
+                            buggy_out,
+                            fixed_status,
+                            fixed_out,
+                            prompt_tokens,
+                            completion_tokens,
+                            repair_attempts,
+                        ) = _generate_with_repair(
+                            condition=cond,
+                            provider=provider,
+                            api_base=api_base,
+                            model=model,
+                            sys_prompt=sys_prompt,
+                            user_prompt=user_prompt,
+                            task=task,
+                            contracts=contracts,
+                            lang=lang,
+                            is_tsx=is_tsx,
+                            sandbox_cmd=args.sandbox_cmd,
+                            max_retries=2,
                         )
                         if buggy_status == "error" or fixed_status == "error":
                             eval_status = "error"
@@ -878,6 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
                 "leak_check_passed": leak_ok,
                 "leak_findings": leak_findings,
                 "test_syntax_ok": test_syntax_ok,
+                "repair_attempts": repair_attempts,
                 "f2p_catch": f2p_catch,
                 "p2f_false_positive": p2f_fp,
                 "verdict": verdict,
@@ -894,7 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
             append_task_log(args.log_dir, iid, log_record)
 
     task_ids = {t["instance_id"] for t in tasks}
-    all_records = collect_latest_records(args.log_dir, task_ids, conditions)
+    all_records = collect_latest_records(args.log_dir, task_ids, conditions, mode=mode)
     rows = write_summary_csv(
         args.summary_csv, all_records, conditions, mode=mode, model=model
     )

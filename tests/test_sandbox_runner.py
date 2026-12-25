@@ -208,3 +208,110 @@ def test_run_eval_task_ids_file_filters_and_preserves_order(tmp_path: Path) -> N
 
     limited = run_eval.load_tasks(data_dir, ["python"], limit=1, task_ids_file=ids_file)
     assert [t["instance_id"] for t in limited] == ["c-3"]
+
+
+def test_run_eval_c1_fairness_resume_safety_and_auto_repair(tmp_path: Path, monkeypatch) -> None:
+    import run_eval  # type: ignore[import-not-found]
+    import masking as bench_masking  # type: ignore[import-not-found]
+
+    # 1. C1 receives full unmasked buggy source file (not just a 3-line diff hunk).
+    full_py = (
+        "def helper():\n    return 1\n\n"
+        "def target(x):\n    secret_body_var = 42\n    return x + secret_body_var\n"
+    )
+    task = {
+        "instance_id": "acme__demo-1",
+        "repo": "acme/demo",
+        "language": "python",
+        "problem_statement": "target(x) must return x.",
+        "patch": "diff --git a/demo.py b/demo.py\n--- a/demo.py\n+++ b/demo.py\n@@ -5,2 +5,2 @@\n-    return x + secret_body_var\n+    return x\n",
+    }
+    mr = bench_masking.MaskResult(
+        contract={
+            "file_path": "demo.py",
+            "language": "python",
+            "spec_text": "target(x) must return x.",
+            "masked_source": "def helper():\n    ...\n\ndef target(x):\n    ...\n",
+            "changed_symbols": ["target"],
+        },
+        mask_mode="ast_body_mask",
+        hunk_count=1,
+    )
+    _, c1_user = run_eval.build_prompt_for_condition("C1", task, [mr], full_sources={"demo.py": full_py})
+    assert "## Full Buggy Source Files" in c1_user
+    assert "def helper():" in c1_user
+    assert "secret_body_var = 42" in c1_user
+    assert "## Buggy Unified Diff" not in c1_user
+
+    _, c2_user = run_eval.build_prompt_for_condition("C2", task, [mr], full_sources={"demo.py": full_py})
+    assert "secret_body_var" not in c2_user
+
+    # 2. --resume never reuses dry_run entries when running in live mode.
+    log_dir = tmp_path / "logs"
+    tasks_dir = log_dir / "tasks"
+    tasks_dir.mkdir(parents=True)
+    log_file = tasks_dir / "acme__demo-1.jsonl"
+    log_file.write_text(
+        "\n".join(
+            [
+                json.dumps({"instance_id": "acme__demo-1", "condition": "C1", "mode": "dry_run", "eval_status": "dry_run"}),
+                json.dumps({"instance_id": "acme__demo-1", "condition": "C2", "mode": "live", "eval_status": "error"}),
+                json.dumps({"instance_id": "acme__demo-1", "condition": "C3", "mode": "live", "eval_status": "ok"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert run_eval.load_completed_keys(log_dir, mode="live") == {("acme__demo-1", "C3")}
+    assert run_eval.load_completed_keys(log_dir, mode="dry_run") == {("acme__demo-1", "C1")}
+    live_records = run_eval.collect_latest_records(log_dir, {"acme__demo-1"}, ["C1", "C2", "C3"], mode="live")
+    assert all(r["mode"] == "live" for r in live_records)
+    assert {r["condition"] for r in live_records} == {"C2", "C3"}
+
+    # 3. Auto-repair loop retries syntax + import error up to 2 times for C3 without leaking raw source.
+    llm_responses = iter(
+        [
+            ("```python\ndef test_bad(:\n```", 10, 5),
+            ("```python\nfrom demo import wrong_name\ndef test_x(): pass\n```", 12, 6),
+            ("```python\nfrom demo import target\ndef test_x(): assert target(1) == 1\n```", 14, 7),
+        ]
+    )
+    sandbox_calls = iter(
+        [
+            ("error", "ImportError: cannot import name 'wrong_name'"),
+            ("error", "ImportError: cannot import name 'wrong_name'"),
+            ("fail", "AssertionError"),
+            ("pass", ""),
+        ]
+    )
+    seen_user_prompts: list[str] = []
+
+    def fake_llm(_p, _a, _m, _sys, usr):
+        seen_user_prompts.append(usr)
+        return next(llm_responses)
+
+    def fake_sandbox(_cmd, _task, _code, side):
+        return next(sandbox_calls)
+
+    monkeypatch.setattr(run_eval, "call_llm", fake_llm)
+    monkeypatch.setattr(run_eval, "run_sandbox_check", fake_sandbox)
+    code, syn_ok, b_st, _b_out, f_st, _f_out, pt, ct, repairs = run_eval._generate_with_repair(
+        condition="C3",
+        provider="gemini",
+        api_base=None,
+        model="gemini-3.5-flash-lite",
+        sys_prompt="sys",
+        user_prompt="initial",
+        task=task,
+        contracts=[mr.contract],
+        lang="python",
+        is_tsx=False,
+        sandbox_cmd="unused",
+        max_retries=2,
+    )
+    assert syn_ok is True
+    assert (b_st, f_st) == ("fail", "pass")
+    assert (pt, ct) == (36, 18)
+    assert repairs == 2
+    assert "target(1) == 1" in code
+    assert all("secret_body_var" not in p for p in seen_user_prompts)

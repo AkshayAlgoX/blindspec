@@ -38,20 +38,21 @@ PURE_PYTHON_REPOS: tuple[str, ...] = (
 
 REPO_SPECS: dict[str, tuple[list[str], list[str]]] = {
     "pallets/flask": (
-        ["pytest>=7,<8", "werkzeug<3.0", "jinja2", "itsdangerous", "click", "blinker"],
-        ["pytest", "werkzeug", "jinja2", "itsdangerous", "click", "blinker"],
+        ["pytest>=7,<8", "hypothesis", "werkzeug<3.0", "jinja2", "itsdangerous", "click", "blinker"],
+        ["pytest", "hypothesis", "werkzeug", "jinja2", "itsdangerous", "click", "blinker"],
     ),
     "sympy/sympy": (
-        ["pytest>=6,<8", "mpmath<1.4", "setuptools", "py"],
-        ["pytest", "mpmath", "distutils", "py"],
+        ["pytest>=6,<8", "hypothesis", "mpmath<1.4", "setuptools", "py"],
+        ["pytest", "hypothesis", "mpmath", "distutils", "py"],
     ),
     "psf/requests": (
-        ["pytest>=6,<8"],
-        ["pytest"],
+        ["pytest>=6,<8", "hypothesis"],
+        ["pytest", "hypothesis"],
     ),
     "pytest-dev/pytest": (
         [
             "pytest>=6,<8",
+            "hypothesis",
             "attrs",
             "packaging",
             "pluggy<1.0",
@@ -61,26 +62,28 @@ REPO_SPECS: dict[str, tuple[list[str], list[str]]] = {
             "more-itertools",
             "colorama",
         ],
-        ["pytest", "attr", "pluggy", "py"],
+        ["pytest", "hypothesis", "attr", "pluggy", "py"],
     ),
     "django/django": (
-        ["pytest>=6,<8", "asgiref>=3.6", "sqlparse", "pytz", "tzdata", "setuptools"],
-        ["pytest", "asgiref", "sqlparse", "pytz", "distutils"],
+        ["pytest>=6,<8", "hypothesis", "asgiref>=3.6", "sqlparse", "pytz", "tzdata", "setuptools"],
+        ["pytest", "hypothesis", "asgiref", "sqlparse", "pytz", "distutils"],
     ),
     "pylint-dev/pylint": (
         [
             "pytest>=6,<8",
+            "hypothesis",
             "astroid>=2.6,<2.7",
             "isort>=4.2.5,<6",
             "mccabe>=0.6,<0.7",
             "toml>=0.7.1",
             "colorama",
         ],
-        ["pytest", "astroid", "isort", "mccabe", "toml"],
+        ["pytest", "hypothesis", "astroid", "isort", "mccabe", "toml"],
     ),
     "sphinx-doc/sphinx": (
         [
             "pytest>=6,<8",
+            "hypothesis",
             "docutils<0.21",
             "jinja2",
             "pygments",
@@ -98,7 +101,7 @@ REPO_SPECS: dict[str, tuple[list[str], list[str]]] = {
             "sphinxcontrib-qthelp",
             "sphinxcontrib-serializinghtml",
         ],
-        ["pytest", "docutils", "jinja2", "pygments", "babel", "distutils"],
+        ["pytest", "hypothesis", "docutils", "jinja2", "pygments", "babel", "distutils"],
     ),
 }
 
@@ -125,7 +128,9 @@ def _venv_is_working(py_exe: Path, imports: list[str]) -> bool:
 
 def ensure_repo_venv(repo_slug: str, cache_dir: Path) -> Path | None:
     """Provision `cache_dir/envs/<owner>__<repo>` if missing or incomplete."""
-    deps, smoke_imports = REPO_SPECS.get(repo_slug, (["pytest>=6,<8"], ["pytest"]))
+    deps, smoke_imports = REPO_SPECS.get(
+        repo_slug, (["pytest>=6,<8", "hypothesis"], ["pytest", "hypothesis"])
+    )
     safe_name = repo_slug.replace("/", "__")
     env_dir = cache_dir / "envs" / safe_name
     py_exe = _env_python_path(env_dir)
