@@ -710,8 +710,19 @@ def audit_prompt_leakage(
     task: dict[str, Any],
     contracts: list[dict[str, Any]],
     is_blind: bool,
+    *,
+    exclude_substrings: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
-    """Audit that prompts do not leak test patches, test IDs, or (if blind) hidden patch bodies."""
+    """Audit that prompts do not leak test patches, test IDs, or (if blind) hidden patch bodies.
+
+    `exclude_substrings` lets callers omit the model's own blind-generated test
+    code when auditing C4's judge prompt so shared idioms like
+    `with pytest.raises(ValueError):` are not misclassified as `test_patch` leaks.
+    """
+    audit_text = prompt
+    for sub in exclude_substrings or []:
+        if sub:
+            audit_text = audit_text.replace(sub, "")
     findings: list[str] = []
     spec_text = str(task.get("problem_statement") or "")
     masked_joined = "\n".join(c.get("masked_source", "") for c in contracts)
@@ -719,7 +730,7 @@ def audit_prompt_leakage(
     # Never leak test_patch or fail_to_pass identifiers into any condition.
     for test_id in task.get("fail_to_pass") or []:
         tid = str(test_id).strip()
-        if len(tid) >= 16 and tid in prompt and tid not in spec_text:
+        if len(tid) >= 16 and tid in audit_text and tid not in spec_text:
             findings.append(f"f2p_id_leak:{tid[:60]}")
 
     patch_lines = {
@@ -737,7 +748,7 @@ def audit_prompt_leakage(
             # itself are not leaks of the test patch.
             if not is_blind and content in patch_lines:
                 continue
-            if content in prompt:
+            if content in audit_text:
                 findings.append(f"test_patch_line_leak:{content[:60]}")
                 break
 
@@ -748,7 +759,7 @@ def audit_prompt_leakage(
                 content = raw[1:].strip()
                 if (
                     len(content) >= 24
-                    and content in prompt
+                    and content in audit_text
                     and content not in spec_text
                     and content not in masked_joined
                 ):

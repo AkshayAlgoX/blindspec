@@ -315,3 +315,163 @@ def test_run_eval_c1_fairness_resume_safety_and_auto_repair(tmp_path: Path, monk
     assert repairs == 2
     assert "target(1) == 1" in code
     assert all("secret_body_var" not in p for p in seen_user_prompts)
+
+
+def test_run_eval_f2p_precision_c4_hydration_per_test_filter_and_leak_audit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import csv
+    import run_eval  # type: ignore[import-not-found]
+    import masking as bench_masking  # type: ignore[import-not-found]
+
+    # 1. F2P/P2F/precision math: failing on fixed is NEVER counted as true_f2p.
+    assert run_eval.compute_f2p_p2f("fail", "pass") == (True, False)
+    assert run_eval.compute_f2p_p2f("fail", "fail") == (False, True)
+    assert run_eval.compute_f2p_p2f("pass", "pass") == (False, False)
+    assert run_eval.compute_f2p_p2f("pass", "fail") == (False, True)
+
+    summary_path = tmp_path / "summary.csv"
+    rows = run_eval.write_summary_csv(
+        summary_path,
+        [
+            {"condition": "C1", "eval_status": "ok", "f2p_catch": True, "p2f_false_positive": False, "schema_valid": True, "leak_check_passed": True},
+            {"condition": "C1", "eval_status": "ok", "f2p_catch": False, "p2f_false_positive": True, "schema_valid": True, "leak_check_passed": True},
+        ],
+        ["C1"],
+        mode="live",
+        model="gemini-3.5-flash-lite",
+    )
+    assert rows[0]["f2p_rate"] == "0.5000"
+    assert rows[0]["p2f_rate"] == "0.5000"
+    assert rows[0]["precision"] == "0.5000"
+    with summary_path.open("r", encoding="utf-8") as fh:
+        parsed_csv = list(csv.DictReader(fh))
+    assert "precision" in parsed_csv[0]
+    assert parsed_csv[0]["precision"] == "0.5000"
+
+    # 2. Per-test parser + filter keeps imports/fixtures and ONLY CONFIRMED_BUG test.
+    mixed_suite = (
+        "import pytest\n"
+        "from pkg.calc import add\n\n"
+        "@pytest.fixture\n"
+        "def base_val():\n"
+        "    return 2\n\n"
+        "def test_real_bug(base_val):\n"
+        "    assert add(base_val, 3) == 5\n\n"
+        "def test_bogus_assumption():\n"
+        "    with pytest.raises(ValueError):\n"
+        "        add(1, 2)\n"
+    )
+    buggy_out = (
+        "=== FAILURES ===\n"
+        "___ test_real_bug ___\n"
+        "E   AssertionError: assert 6 == 5\n"
+        "___ test_bogus_assumption ___\n"
+        "E   Failed: DID NOT RAISE <class 'ValueError'>\n"
+        "FAILED generated.py::test_real_bug - AssertionError: assert 6 == 5\n"
+        "FAILED generated.py::test_bogus_assumption - Failed: DID NOT RAISE\n"
+    )
+    cases = run_eval.parse_failing_test_cases(buggy_out, mixed_suite, ["add"], language="python")
+    assert [c.test_name for c in cases] == ["test_real_bug", "test_bogus_assumption"]
+    assert all(c.symbol == "add" and c.failing_test and c.shrunk_counterexample for c in cases)
+
+    filtered = run_eval.filter_python_test_file(mixed_suite, {"test_real_bug"})
+    assert "import pytest" in filtered
+    assert "def base_val():" in filtered
+    assert "def test_real_bug(base_val):" in filtered
+    assert "def test_bogus_assumption():" not in filtered
+
+    # 3. C4 leak-check excludes model's own blind-generated test lines.
+    leak_task = {
+        "instance_id": "acme__calc-1",
+        "repo": "acme/calc",
+        "language": "python",
+        "problem_statement": "add(a, b) must return a + b.",
+        "patch": "diff --git a/pkg/calc.py b/pkg/calc.py\n--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1 +1 @@\n-    return a + b + 1\n+    return a + b\n",
+        "test_patch": "diff --git a/tests/test_calc.py b/tests/test_calc.py\n--- a/tests/test_calc.py\n+++ b/tests/test_calc.py\n@@ -1 +1 @@\n+    with pytest.raises(ValueError):\n",
+        "fail_to_pass": [],
+    }
+    leak_ok, findings = bench_masking.audit_prompt_leakage(
+        "spec\nwith pytest.raises(ValueError):\n",
+        leak_task,
+        [{"masked_source": "def add(a, b): ..."}],
+        is_blind=True,
+        exclude_substrings=["with pytest.raises(ValueError):"],
+    )
+    assert leak_ok is True
+    assert findings == []
+
+    # 4. End-to-end live run_eval with mocked LLM & sandbox verifying C4_unit and C4_prop:
+    #    - Judge omits symbol/test_code/minimal_counterexample -> deterministically hydrated (schema_valid=True)
+    #    - Filtered suite re-runs on buggy & fixed -> turns C2/C3 (fail, fail) into C4 (fail, pass) -> prec=1.0000!
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    task_row = {
+        **leak_task,
+        "base_commit": "deadbeef",
+        "source_files": ["pkg/calc.py"],
+    }
+    (data_dir / "python_slice.jsonl").write_text(json.dumps(task_row) + "\n", encoding="utf-8")
+    log_dir = tmp_path / "logs"
+    out_csv = tmp_path / "out.csv"
+
+    def fake_llm(provider, api_base, model, sys_p, usr_p):
+        if "Spec-Ambiguity Judge" in sys_p:
+            # Intentionally omit symbol, test_code, and minimal_counterexample!
+            return (
+                json.dumps(
+                    [
+                        {
+                            "id": 0,
+                            "verdict": "CONFIRMED_BUG",
+                            "spec_quote": "add(a, b) must return a + b.",
+                        },
+                        {
+                            "id": 1,
+                            "verdict": "AMBIGUOUS_SPEC",
+                            "spec_quote": "",
+                        },
+                    ]
+                ),
+                20,
+                10,
+            )
+        return (f"```python\n{mixed_suite}\n```", 15, 15)
+
+    def fake_sandbox(_cmd, _task, code, side):
+        has_bogus = "test_bogus_assumption" in code
+        if has_bogus:
+            return ("fail", buggy_out)
+        # Filtered suite contains ONLY test_real_bug -> fails on buggy, passes on fixed!
+        return ("fail", "FAILED generated.py::test_real_bug") if side == "buggy" else ("pass", "")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
+    monkeypatch.setattr(run_eval, "call_llm", fake_llm)
+    monkeypatch.setattr(run_eval, "run_sandbox_check", fake_sandbox)
+    monkeypatch.setattr(run_eval, "read_files_from_cache", lambda *a, **kw: {})
+
+    rc = run_eval.main(
+        [
+            "--provider", "gemini",
+            "--model", "gemini-3.5-flash-lite",
+            "--languages", "python",
+            "--conditions", "C2,C3,C4_unit,C4_prop",
+            "--data-dir", str(data_dir),
+            "--log-dir", str(log_dir),
+            "--summary-csv", str(out_csv),
+            "--sandbox-cmd", "unused",
+        ]
+    )
+    assert rc == 0
+    with out_csv.open("r", encoding="utf-8") as fh:
+        csv_rows = {r["condition"]: r for r in csv.DictReader(fh)}
+    assert csv_rows["C2_blind_unit"]["f2p_rate"] == "0.0000"
+    assert csv_rows["C2_blind_unit"]["p2f_rate"] == "1.0000"
+    assert csv_rows["C4_unit_c2_spec_ambiguity_filter"]["f2p_rate"] == "1.0000"
+    assert csv_rows["C4_unit_c2_spec_ambiguity_filter"]["p2f_rate"] == "0.0000"
+    assert csv_rows["C4_unit_c2_spec_ambiguity_filter"]["precision"] == "1.0000"
+    assert csv_rows["C4_unit_c2_spec_ambiguity_filter"]["schema_valid_rate"] == "1.0000"
+    assert csv_rows["C4_unit_c2_spec_ambiguity_filter"]["leak_check_pass_rate"] == "1.0000"
+    assert csv_rows["C4_prop_c3_spec_ambiguity_filter"]["f2p_rate"] == "1.0000"
+    assert csv_rows["C4_prop_c3_spec_ambiguity_filter"]["p2f_rate"] == "0.0000"
+    assert csv_rows["C4_prop_c3_spec_ambiguity_filter"]["precision"] == "1.0000"

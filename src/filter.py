@@ -136,6 +136,23 @@ def extract_allowed_spec_texts(
     return sources
 
 
+_MD_LINE_PREFIX_RE = re.compile(r"^(?:>\s*)*(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+)?")
+_MD_EMPHASIS_RE = re.compile(r"(\*\*|__)")
+
+
+def _normalize_md_for_quote(text: str) -> str:
+    """Normalize whitespace and lightweight markdown formatting while keeping exact wording."""
+    cleaned_lines = [
+        _MD_LINE_PREFIX_RE.sub("", line.strip())
+        for line in (text or "").splitlines()
+        if line.strip()
+    ]
+    joined = " ".join(cleaned_lines)
+    joined = joined.replace("`", "")
+    joined = _MD_EMPHASIS_RE.sub("", joined)
+    return _normalize_ws(joined)
+
+
 def _candidate_sentences(source: str) -> list[str]:
     """Split a spec or docstring into sentence units preserving exact wording."""
     sentences: list[str] = []
@@ -149,13 +166,20 @@ def _candidate_sentences(source: str) -> list[str]:
             if not part:
                 continue
             sentences.append(part)
+            md_norm = _normalize_md_for_quote(part)
+            if md_norm:
+                sentences.append(md_norm)
             stripped = _BULLET_PREFIX_RE.sub("", part).strip()
             if stripped and stripped != part:
                 sentences.append(stripped)
 
     # Paragraph-level split preserves sentences wrapped across single newlines.
     for paragraph in re.split(r"\r?\n\s*\r?\n", source):
-        raw_lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        raw_lines = [
+            re.sub(r"^(?:>\s*)+", "", line.strip())
+            for line in paragraph.splitlines()
+            if line.strip()
+        ]
         if not raw_lines:
             continue
         if any(_BULLET_PREFIX_RE.match(line) for line in raw_lines):
@@ -179,7 +203,11 @@ def _candidate_sentences(source: str) -> list[str]:
 
 
 def _sentence_spans_from_paragraph(paragraph: str) -> list[str]:
-    lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+    lines = [
+        re.sub(r"^(?:>\s*)+", "", line.strip())
+        for line in paragraph.splitlines()
+        if line.strip()
+    ]
     if not lines:
         return []
     groups: list[str] = []
@@ -204,9 +232,11 @@ def _sentence_spans_from_paragraph(paragraph: str) -> list[str]:
             if _normalize_ws(p)
         ]
         cleaned_parts = [_BULLET_PREFIX_RE.sub("", p).strip() for p in parts]
+        md_parts = [_normalize_md_for_quote(p) for p in parts]
         for start in range(len(parts)):
             for end in range(start + 1, len(parts) + 1):
                 spans.append(" ".join(parts[start:end]))
+                spans.append(_normalize_ws(" ".join(md_parts[start:end])))
                 if cleaned_parts[start] != parts[start]:
                     spans.append(" ".join(cleaned_parts[start:end]))
     return spans
@@ -221,35 +251,40 @@ def is_exact_spec_quote(
     """Return True iff quote matches one or more complete verbatim sentences.
 
     Quotes must come from spec_text or docstrings/JSDoc in masked_source.
-    Paraphrases, invented quotes, empty strings, and mid-sentence fragments
-    return False.
+    Normalizes whitespace and lightweight markdown formatting (backticks,
+    bullet/blockquote/heading prefixes, bold/italic markers, wrapped lines)
+    while still rejecting paraphrases, invented quotes, empty strings, and
+    mid-sentence fragments.
     """
     if not isinstance(quote, str):
         return False
     norm_quote = _normalize_ws(quote)
-    if not norm_quote:
+    md_quote = _normalize_md_for_quote(quote)
+    if not norm_quote or not md_quote:
         return False
 
     sources = extract_allowed_spec_texts(spec_text, masked_source, language=language)
     if not sources:
         return False
 
-    word_count = len(_WORD_RE.findall(norm_quote))
+    word_count = len(_WORD_RE.findall(md_quote))
     for source in sources:
         norm_source = _normalize_ws(source)
+        md_source = _normalize_md_for_quote(source)
         # Allow exact full-source match even for a very short single-line docstring.
-        if norm_quote == norm_source and word_count >= 1:
+        if (norm_quote == norm_source or md_quote == md_source) and word_count >= 1:
             return True
         if word_count < 2:
             continue
-        if norm_quote not in norm_source:
+        if norm_quote not in norm_source and md_quote not in md_source:
             continue
 
         valid_sentences = set(_candidate_sentences(source))
-        if norm_quote in valid_sentences:
+        if norm_quote in valid_sentences or md_quote in valid_sentences:
             return True
         for paragraph in re.split(r"\r?\n\s*\r?\n", source):
-            if norm_quote in _sentence_spans_from_paragraph(paragraph):
+            spans = _sentence_spans_from_paragraph(paragraph)
+            if norm_quote in spans or md_quote in spans:
                 return True
 
     return False

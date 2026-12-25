@@ -28,6 +28,7 @@ JSONL, and writes bench/summary.csv with F2P/P2F explicitly marked N/A.
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import math
@@ -63,13 +64,16 @@ from masking import (  # noqa: E402
 )
 from sandbox_runner import DEFAULT_CACHE_DIR, read_files_from_cache  # noqa: E402
 
-ALL_CONDITIONS = ("C1", "C2", "C3", "C4")
+ALL_CONDITIONS = ("C1", "C2", "C3", "C4_unit", "C4_prop")
+CONDITION_ALIASES = {"C4": "C4_prop"}
 CONDITION_LABELS = {
     "C1": "C1_code_aware",
     "C2": "C2_blind_unit",
     "C3": "C3_blind_unit_property",
-    "C4": "C4_c3_spec_ambiguity_filter",
+    "C4_unit": "C4_unit_c2_spec_ambiguity_filter",
+    "C4_prop": "C4_prop_c3_spec_ambiguity_filter",
 }
+C4_PARENT = {"C4_unit": "C2", "C4_prop": "C3"}
 
 DEFAULT_PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "gpt-4o": (2.50, 10.00),
@@ -86,6 +90,7 @@ SUMMARY_COLUMNS = [
     "n_evaluated",
     "f2p_rate",
     "p2f_rate",
+    "precision",
     "avg_runtime_s",
     "total_prompt_tokens",
     "total_completion_tokens",
@@ -97,6 +102,11 @@ SUMMARY_COLUMNS = [
 ]
 
 CODE_FENCE_RE = re.compile(r"```(?:python|py|typescript|ts|tsx|json)?\s*\n(.*?)```", re.DOTALL)
+_PYTEST_FAIL_LINE_RE = re.compile(
+    r"^(?:FAILED|ERROR)\s+(?:\S+?::)?([A-Za-z_][A-Za-z0-9_.:[\]-]*)"
+)
+_PYTEST_HEADER_RE = re.compile(r"^_{3,}\s+([A-Za-z_][A-Za-z0-9_.]*)(?:\[[^\]]*\])?\s+_{3,}$")
+_PARAM_SUFFIX_RE = re.compile(r"\[.*\]$")
 
 
 def estimate_tokens(text: str) -> int:
@@ -265,19 +275,13 @@ def build_prompt_for_condition(
         )
         return system, user
 
-    if condition == "C4":
+    if condition in ("C4_unit", "C4_prop"):
         masked_joined = "\n\n".join(c.get("masked_source", "") for c in contracts)
         system, user = bs_filter.build_judge_prompts(
             spec_text,
             masked_joined,
             c3_test_code,
             c3_failure_summary,
-        )
-        user += (
-            f"\n\nTask ID: {task['instance_id']}\n"
-            f"Candidate symbol hint: {contracts[0]['changed_symbols'][0] if contracts and contracts[0]['changed_symbols'] else task['instance_id']}\n"
-            "Respond with ONLY a JSON object having exact keys: "
-            "symbol, test_code, minimal_counterexample, verdict, spec_quote."
         )
         return system, user
 
@@ -308,11 +312,229 @@ def call_llm(
     )
 
 
+def _is_pytest_fixture(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in node.decorator_list:
+        if isinstance(dec, ast.Attribute) and dec.attr == "fixture":
+            return True
+        if isinstance(dec, ast.Name) and dec.id == "fixture":
+            return True
+        if isinstance(dec, ast.Call):
+            func = dec.func
+            if (isinstance(func, ast.Attribute) and func.attr == "fixture") or (
+                isinstance(func, ast.Name) and func.id == "fixture"
+            ):
+                return True
+    return False
+
+
+def _defined_python_test_names(test_code: str) -> dict[str, str]:
+    """Map test identifier keys ('test_foo', 'TestCls.test_bar', 'test_bar') to canonical names."""
+    mapping: dict[str, str] = {}
+    if not test_code.strip():
+        return mapping
+    try:
+        tree = ast.parse(test_code)
+    except SyntaxError:
+        return mapping
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test_") and not _is_pytest_fixture(node):
+                mapping[node.name] = node.name
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            for child in node.body:
+                if (
+                    isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and child.name.startswith("test_")
+                    and not _is_pytest_fixture(child)
+                ):
+                    qual = f"{node.name}.{child.name}"
+                    mapping[qual] = qual
+                    mapping.setdefault(child.name, qual)
+    return mapping
+
+
+def parse_failing_test_cases(
+    buggy_out: str,
+    test_code: str,
+    changed_symbols: list[str],
+    language: str = "python",
+) -> list[bs_filter.TestCaseFailure]:
+    """Parse per-test failures from sandbox output and hydrate symbol/test_code/counterexample."""
+    cases: list[bs_filter.TestCaseFailure] = []
+    if language == "python":
+        defined = _defined_python_test_names(test_code)
+        # Split pytest FAILURES section headers so each test gets its own traceback snippet.
+        sections: dict[str, str] = {}
+        current_name: str | None = None
+        current_lines: list[str] = []
+        for raw_line in (buggy_out or "").splitlines():
+            hm = _PYTEST_HEADER_RE.match(raw_line.strip())
+            if hm:
+                if current_name is not None:
+                    sections.setdefault(current_name, "\n".join(current_lines))
+                current_name = _PARAM_SUFFIX_RE.sub("", hm.group(1)).replace("::", ".")
+                current_lines = []
+                continue
+            if raw_line.startswith("=== ") and current_name is not None:
+                sections.setdefault(current_name, "\n".join(current_lines))
+                current_name = None
+                current_lines = []
+                continue
+            if current_name is not None:
+                current_lines.append(raw_line)
+        if current_name is not None:
+            sections.setdefault(current_name, "\n".join(current_lines))
+
+        ordered_names: list[tuple[str, str]] = []  # (raw_name_with_param, canonical_name)
+        seen_canon: set[str] = set()
+        for raw_line in (buggy_out or "").splitlines():
+            fm = _PYTEST_FAIL_LINE_RE.match(raw_line.strip())
+            if not fm:
+                continue
+            raw_node = fm.group(1).replace("::", ".")
+            base_node = _PARAM_SUFFIX_RE.sub("", raw_node)
+            canon = defined.get(base_node) or defined.get(base_node.split(".")[-1])
+            if canon and canon not in seen_canon:
+                seen_canon.add(canon)
+                ordered_names.append((raw_node, canon))
+
+        if not ordered_names:
+            for sec_name in sections:
+                canon = defined.get(sec_name) or defined.get(sec_name.split(".")[-1])
+                if canon and canon not in seen_canon:
+                    seen_canon.add(canon)
+                    ordered_names.append((sec_name, canon))
+
+        if not ordered_names and defined:
+            # Fallback: if sandbox output didn't list individual nodes cleanly, include whole file once.
+            default_sym = changed_symbols[0] if changed_symbols else "unknown"
+            ce = bs_filter.extract_counterexample(buggy_out, language="python")
+            return [
+                bs_filter.TestCaseFailure(
+                    test_name="<suite>",
+                    symbol=default_sym,
+                    failing_test=test_code,
+                    shrunk_counterexample=ce,
+                    error_kind="failure",
+                    raw_message=(buggy_out or "")[:1000],
+                )
+            ]
+
+        for raw_node, canon in ordered_names:
+            snippet = bs_filter.extract_failing_test_source(test_code, canon, language="python")
+            sec_text = (
+                sections.get(canon)
+                or sections.get(canon.split(".")[-1])
+                or buggy_out
+            )
+            ce = bs_filter.extract_counterexample(
+                sec_text,
+                language="python",
+                test_name=raw_node,
+                failing_test=snippet,
+            )
+            sym = bs_filter.infer_symbol(canon, snippet, changed_symbols)
+            cases.append(
+                bs_filter.TestCaseFailure(
+                    test_name=canon,
+                    symbol=sym,
+                    failing_test=snippet,
+                    shrunk_counterexample=ce,
+                    error_kind="failure",
+                    raw_message=sec_text[:1000],
+                )
+            )
+        return cases
+
+    # TypeScript fallback: single suite-level failure case.
+    default_sym = changed_symbols[0] if changed_symbols else "unknown"
+    ce = bs_filter.extract_counterexample(buggy_out, language="typescript")
+    return [
+        bs_filter.TestCaseFailure(
+            test_name="<suite>",
+            symbol=default_sym,
+            failing_test=test_code,
+            shrunk_counterexample=ce,
+            error_kind="failure",
+            raw_message=(buggy_out or "")[:1000],
+        )
+    ]
+
+
+def filter_python_test_file(test_code: str, keep_names: set[str]) -> str:
+    """Build a runnable Python test file keeping ONLY test functions/methods in keep_names.
+
+    Preserves all imports, constants, helpers, models, and fixtures verbatim.
+    """
+    if not keep_names:
+        return ""
+    try:
+        tree = ast.parse(test_code)
+    except SyntaxError:
+        return test_code
+
+    lines = test_code.splitlines(keepends=True)
+    drop_ranges: list[tuple[int, int]] = []  # 1-based inclusive line numbers
+
+    def node_span(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> tuple[int, int]:
+        start = node.lineno
+        if node.decorator_list:
+            start = min(start, *(d.lineno for d in node.decorator_list))
+        end = getattr(node, "end_lineno", None) or node.lineno
+        return start, end
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test_") and not _is_pytest_fixture(node):
+                if node.name not in keep_names:
+                    drop_ranges.append(node_span(node))
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            test_methods = [
+                c
+                for c in node.body
+                if isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and c.name.startswith("test_")
+                and not _is_pytest_fixture(c)
+            ]
+            kept_methods = [
+                m
+                for m in test_methods
+                if f"{node.name}.{m.name}" in keep_names or m.name in keep_names
+            ]
+            if test_methods and not kept_methods:
+                drop_ranges.append(node_span(node))
+            else:
+                for m in test_methods:
+                    if m not in kept_methods:
+                        drop_ranges.append(node_span(m))
+
+    if not drop_ranges:
+        return test_code
+
+    drop_lines: set[int] = set()
+    for start, end in drop_ranges:
+        drop_lines.update(range(start, end + 1))
+
+    filtered = "".join(line for idx, line in enumerate(lines, start=1) if idx not in drop_lines)
+    try:
+        ast.parse(filtered)
+    except SyntaxError:
+        return test_code
+    return filtered
+
+
+def compute_f2p_p2f(buggy_status: str, fixed_status: str) -> tuple[bool, bool]:
+    """Return (true_f2p, fp): true bug catch requires buggy==fail AND fixed==pass."""
+    true_f2p = (buggy_status == "fail") and (fixed_status == "pass")
+    fp = fixed_status == "fail"
+    return true_f2p, fp
+
+
 def build_dry_run_stub_test(condition: str, task: dict[str, Any], symbol: str) -> str:
     """Synthesize a syntax-valid placeholder test stub for --dry-run verification only."""
     safe_sym = re.sub(r"[^A-Za-z0-9_]", "_", symbol) or "target"
     if task["language"] == "python":
-        if condition in ("C3", "C4"):
+        if condition in ("C3", "C4_prop"):
             return (
                 "from hypothesis import given, strategies as st\n\n"
                 f"def test_{safe_sym}_unit_stub():\n"
@@ -327,7 +549,7 @@ def build_dry_run_stub_test(condition: str, task: dict[str, Any], symbol: str) -
             "    # Dry-run stub: no LLM call or repo execution performed.\n"
             "    assert True\n"
         )
-    if condition in ("C3", "C4"):
+    if condition in ("C3", "C4_prop"):
         return (
             'import fc from "fast-check";\n'
             f'test("{safe_sym} unit stub", () => {{\n'
@@ -607,11 +829,19 @@ def write_summary_csv(
                 for r in evaluated
                 if r.get("p2f_false_positive") is not None
             ]
-            f2p_rate = f"{sum(f2p_vals) / len(f2p_vals):.4f}" if f2p_vals else "N/A"
-            p2f_rate = f"{sum(p2f_vals) / len(p2f_vals):.4f}" if p2f_vals else "N/A"
+            f2p_count = sum(f2p_vals)
+            fp_count = sum(p2f_vals)
+            f2p_rate = f"{f2p_count / len(f2p_vals):.4f}" if f2p_vals else "N/A"
+            p2f_rate = f"{fp_count / len(p2f_vals):.4f}" if p2f_vals else "N/A"
+            precision = (
+                f"{f2p_count / (f2p_count + fp_count):.4f}"
+                if (f2p_count + fp_count) > 0
+                else "N/A"
+            )
         else:
             f2p_rate = "N/A"
             p2f_rate = "N/A"
+            precision = "N/A"
 
         avg_runtime = sum(float(r.get("runtime_s", 0.0)) for r in group) / n_tasks
         total_pt = sum(int(r.get("prompt_tokens", 0)) for r in group)
@@ -631,6 +861,7 @@ def write_summary_csv(
                 "n_evaluated": n_eval,
                 "f2p_rate": f2p_rate,
                 "p2f_rate": p2f_rate,
+                "precision": precision,
                 "avg_runtime_s": f"{avg_runtime:.4f}",
                 "total_prompt_tokens": total_pt,
                 "total_completion_tokens": total_ct,
@@ -676,8 +907,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--conditions",
         type=str,
-        default="C1,C2,C3,C4",
-        help="Comma-separated conditions to evaluate (default: C1,C2,C3,C4).",
+        default="C1,C2,C3,C4_unit,C4_prop",
+        help="Comma-separated conditions to evaluate (default: C1,C2,C3,C4_unit,C4_prop).",
     )
     parser.add_argument(
         "--model",
@@ -772,18 +1003,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     languages = [x.strip().lower() for x in args.languages.split(",") if x.strip()]
-    conditions = [x.strip().upper() for x in args.conditions.split(",") if x.strip()]
-    for cond in conditions:
-        if cond not in ALL_CONDITIONS:
+    raw_conditions = [x.strip() for x in args.conditions.split(",") if x.strip()]
+    conditions: list[str] = []
+    for cond in raw_conditions:
+        upper = cond.upper()
+        canonical = CONDITION_ALIASES.get(upper)
+        if canonical is None:
+            for ac in ALL_CONDITIONS:
+                if ac.upper() == upper:
+                    canonical = ac
+                    break
+        if canonical is None:
             print(f"Error: invalid condition '{cond}'. Choose from {ALL_CONDITIONS}.", file=sys.stderr)
             return 2
+        if canonical not in conditions:
+            conditions.append(canonical)
 
-    if "C4" in conditions and "C3" not in conditions:
-        print(
-            "Error: C4 is a paired ablation over C3; include C3 in --conditions.",
-            file=sys.stderr,
-        )
-        return 2
+    for c4_cond, parent_cond in C4_PARENT.items():
+        if c4_cond in conditions and parent_cond not in conditions:
+            print(
+                f"Error: {c4_cond} is a paired ablation over {parent_cond}; include {parent_cond} in --conditions.",
+                file=sys.stderr,
+            )
+            return 2
 
     mode = "dry_run" if args.dry_run else "live"
     provider = args.provider or os.environ.get("BLINDSPEC_PROVIDER", "").strip().lower()
@@ -875,32 +1117,46 @@ def main(argv: list[str] | None = None) -> int:
         )
         is_tsx = any(c["file_path"].endswith(".tsx") for c in contracts)
 
-        # Store C3 artifacts for paired C4 ablation.
-        c3_state: dict[str, Any] = {}
+        # Store C2 and C3 artifacts for paired C4_unit / C4_prop ablations.
+        parent_states: dict[str, dict[str, Any]] = {}
 
         for cond in conditions:
-            # In live resume mode, still run C3 if its paired C4 ablation is incomplete.
+            # In live resume mode, still run parent (C2/C3) if its paired C4 ablation is incomplete.
             skip_for_resume = args.resume and (iid, cond) in completed
-            if skip_for_resume and cond == "C3" and "C4" in conditions and (iid, "C4") not in completed:
-                skip_for_resume = False
+            if skip_for_resume:
+                for c4_cond, p_cond in C4_PARENT.items():
+                    if cond == p_cond and c4_cond in conditions and (iid, c4_cond) not in completed:
+                        skip_for_resume = False
+                        break
             if skip_for_resume:
                 continue
 
             t0 = time.perf_counter()
-            is_blind = cond in ("C2", "C3", "C4")
+            is_blind = cond in ("C2", "C3", "C4_unit", "C4_prop")
+            parent_cond = C4_PARENT.get(cond)
+            p_state = parent_states.get(parent_cond, {}) if parent_cond else {}
             sys_prompt, user_prompt = build_prompt_for_condition(
                 cond,
                 task,
                 mask_results,
-                c3_test_code=c3_state.get("test_code", ""),
-                c3_failure_summary=c3_state.get("failure_summary", ""),
+                c3_test_code=p_state.get("test_code", ""),
+                c3_failure_summary=p_state.get("failure_summary", ""),
                 full_sources=full_sources or None,
             )
             full_prompt = sys_prompt + "\n\n" + user_prompt
             est_prompt_tokens = estimate_tokens(full_prompt)
-            leak_ok, leak_findings = audit_prompt_leakage(
-                full_prompt, task, contracts, is_blind=is_blind
-            )
+            # For C4 judge prompts, audit only the contract/spec/context inputs —
+            # never flag lines from the model's own blind-generated test as test_patch leaks.
+            if cond in ("C4_unit", "C4_prop"):
+                masked_joined_audit = "\n\n".join(c.get("masked_source", "") for c in contracts)
+                audit_prompt = sys_prompt + "\n\n" + spec_text + "\n\n" + masked_joined_audit
+                leak_ok, leak_findings = audit_prompt_leakage(
+                    audit_prompt, task, contracts, is_blind=True
+                )
+            else:
+                leak_ok, leak_findings = audit_prompt_leakage(
+                    full_prompt, task, contracts, is_blind=is_blind
+                )
 
             schema_errors: list[str] = []
             if not all_contracts_valid:
@@ -913,28 +1169,32 @@ def main(argv: list[str] | None = None) -> int:
             completion_tokens = 0
             filter_prompt_tokens = 0
             filter_completion_tokens = 0
+            buggy_status_out: str | None = None
+            fixed_status_out: str | None = None
             f2p_catch: bool | None = None
             p2f_fp: bool | None = None
             eval_status = "dry_run" if args.dry_run else "ok"
             error_msg = ""
             test_code = ""
             repair_attempts = 0
+            n_failing_tests = 0
+            n_confirmed_tests = 0
             verified_failure_obj: dict[str, Any] | None = None
 
             if args.dry_run:
                 if cond in ("C1", "C2", "C3"):
                     test_code = build_dry_run_stub_test(cond, task, primary_symbol)
                     test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                    if cond == "C3":
-                        c3_state = {
+                    if cond in ("C2", "C3"):
+                        parent_states[cond] = {
                             "test_code": test_code,
                             "failure_summary": "DRY_RUN_NO_EXECUTION",
                             "est_prompt_tokens": est_prompt_tokens,
                         }
-                else:  # C4 paired dry-run check of VerifiedFailure schema + quote check
-                    test_code = c3_state.get("test_code", "")
+                else:  # C4_unit / C4_prop paired dry-run check of VerifiedFailure schema + quote check
+                    test_code = p_state.get("test_code", "")
                     test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                    est_prompt_tokens += int(c3_state.get("est_prompt_tokens", 0))
+                    est_prompt_tokens += int(p_state.get("est_prompt_tokens", 0))
                     masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
                     quote = extract_first_spec_quote(spec_text, masked_joined, language=lang)
                     quote_verified = verify_spec_quote(quote, spec_text, masked_joined, language=lang)
@@ -977,65 +1237,145 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         if buggy_status == "error" or fixed_status == "error":
                             eval_status = "error"
+                            buggy_status_out = buggy_status
+                            fixed_status_out = fixed_status
                             error_msg = f"sandbox error (buggy={buggy_status}, fixed={fixed_status}): {buggy_out or fixed_out}"[:1000]
                         else:
-                            buggy_pass = buggy_status == "pass"
-                            fixed_pass = fixed_status == "pass"
-                            f2p_catch = not buggy_pass
-                            p2f_fp = not fixed_pass
-                            if cond == "C3":
-                                c3_state = {
+                            buggy_status_out = buggy_status
+                            fixed_status_out = fixed_status
+                            f2p_catch, p2f_fp = compute_f2p_p2f(buggy_status, fixed_status)
+                            if cond in ("C2", "C3"):
+                                parent_states[cond] = {
                                     "test_code": test_code,
-                                    "buggy_pass": buggy_pass,
-                                    "fixed_pass": fixed_pass,
+                                    "buggy_status": buggy_status,
+                                    "fixed_status": fixed_status,
+                                    "buggy_out": buggy_out,
+                                    "fixed_out": fixed_out,
                                     "failure_summary": (
-                                        buggy_out if not buggy_pass else (fixed_out if not fixed_pass else "ALL_PASSED")
+                                        buggy_out if buggy_status == "fail" else (fixed_out if fixed_status == "fail" else "ALL_PASSED")
                                     ),
                                     "prompt_tokens": prompt_tokens,
                                     "completion_tokens": completion_tokens,
                                     "est_prompt_tokens": est_prompt_tokens,
                                 }
-                    else:  # C4: C3 + Spec-Ambiguity Filter
-                        test_code = c3_state.get("test_code", "")
+                    else:  # C4_unit / C4_prop: per-test Spec-Ambiguity Filter + filtered re-execution
+                        test_code = p_state.get("test_code", "")
                         test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                        prompt_tokens = int(c3_state.get("prompt_tokens", 0))
-                        completion_tokens = int(c3_state.get("completion_tokens", 0))
-                        est_prompt_tokens += int(c3_state.get("est_prompt_tokens", 0))
-                        if not c3_state or "buggy_pass" not in c3_state:
+                        prompt_tokens = int(p_state.get("prompt_tokens", 0))
+                        completion_tokens = int(p_state.get("completion_tokens", 0))
+                        est_prompt_tokens += int(p_state.get("est_prompt_tokens", 0))
+                        if not p_state or "buggy_status" not in p_state:
                             eval_status = "error"
-                            error_msg = "C3 did not complete cleanly; skipping C4 filter."
+                            error_msg = f"{parent_cond} did not complete cleanly; skipping {cond} filter."
+                        elif p_state["buggy_status"] == "pass":
+                            # No failing test on buggy commit -> nothing reported as a bug.
+                            buggy_status_out = "pass"
+                            fixed_status_out = "pass"
+                            f2p_catch = False
+                            p2f_fp = False
+                            verdict = None
                         else:
-                            c3_buggy_pass = bool(c3_state["buggy_pass"])
-                            c3_fixed_pass = bool(c3_state["fixed_pass"])
-                            if c3_buggy_pass and c3_fixed_pass:
-                                # No failure to filter.
+                            all_symbols = [s for c in contracts for s in c["changed_symbols"]]
+                            masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
+                            failing_cases = parse_failing_test_cases(
+                                str(p_state.get("buggy_out", "")),
+                                test_code,
+                                all_symbols,
+                                language=lang,
+                            )
+                            n_failing_tests = len(failing_cases)
+                            judge_sys, judge_usr = bs_filter.build_batch_judge_prompts(
+                                spec_text, masked_joined, failing_cases
+                            )
+                            # Re-audit judge prompt excluding generated test code.
+                            audit_judge = judge_sys + "\n\n" + spec_text + "\n\n" + masked_joined
+                            leak_ok, leak_findings = audit_prompt_leakage(
+                                audit_judge, task, contracts, is_blind=True
+                            )
+                            est_prompt_tokens = int(p_state.get("est_prompt_tokens", 0)) + estimate_tokens(
+                                judge_sys + "\n\n" + judge_usr
+                            )
+                            raw_resp, filter_prompt_tokens, filter_completion_tokens = call_llm(
+                                provider, api_base, model, judge_sys, judge_usr
+                            )
+                            prompt_tokens += filter_prompt_tokens
+                            completion_tokens += filter_completion_tokens
+                            parsed_by_id = bs_filter._parse_batch_judge_response(
+                                raw_resp, len(failing_cases)
+                            )
+
+                            confirmed_names: set[str] = set()
+                            verdicts_seen: list[str] = []
+                            quotes_ok: list[bool] = []
+                            for idx, case in enumerate(failing_cases):
+                                raw_verdict, raw_quote = parsed_by_id.get(idx, ("AMBIGUOUS_SPEC", ""))
+                                q_ok = verify_spec_quote(
+                                    raw_quote, spec_text, masked_joined, language=lang
+                                )
+                                final_verdict = raw_verdict
+                                final_quote = " ".join(raw_quote.split()) if q_ok else ""
+                                if final_verdict == "CONFIRMED_BUG" and not q_ok:
+                                    final_verdict = "AMBIGUOUS_SPEC"
+                                    final_quote = ""
+                                # Deterministic hydration of symbol, test_code, and minimal_counterexample.
+                                hydrated_vf = {
+                                    "symbol": case.symbol,
+                                    "test_code": case.failing_test,
+                                    "minimal_counterexample": case.shrunk_counterexample,
+                                    "verdict": final_verdict
+                                    if final_verdict in ("CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR")
+                                    else "AMBIGUOUS_SPEC",
+                                    "spec_quote": final_quote,
+                                }
+                                vf_errors = validate_verified_failure(hydrated_vf, schema)
+                                schema_errors.extend(vf_errors)
+                                verdicts_seen.append(hydrated_vf["verdict"])
+                                quotes_ok.append(q_ok)
+                                if hydrated_vf["verdict"] == "CONFIRMED_BUG":
+                                    confirmed_names.add(case.test_name)
+
+                            n_confirmed_tests = len(confirmed_names)
+                            if "CONFIRMED_BUG" in verdicts_seen:
+                                verdict = "CONFIRMED_BUG"
+                            elif "AMBIGUOUS_SPEC" in verdicts_seen:
+                                verdict = "AMBIGUOUS_SPEC"
+                            elif verdicts_seen:
+                                verdict = "TEST_ERROR"
+                            else:
+                                verdict = None
+                            quote_verified = any(quotes_ok) if quotes_ok else None
+
+                            if not confirmed_names:
+                                buggy_status_out = "pass"
+                                fixed_status_out = "pass"
                                 f2p_catch = False
                                 p2f_fp = False
-                                verdict = None
                             else:
-                                raw_resp, filter_prompt_tokens, filter_completion_tokens = call_llm(
-                                    provider, api_base, model, sys_prompt, user_prompt
-                                )
-                                prompt_tokens += filter_prompt_tokens
-                                completion_tokens += filter_completion_tokens
-                                parsed_text = extract_code_block(raw_resp, "json")
-                                verified_failure_obj = json.loads(parsed_text)
-                                vf_errors = validate_verified_failure(verified_failure_obj, schema)
-                                schema_errors.extend(vf_errors)
-                                masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
-                                quote_verified = verify_spec_quote(
-                                    str(verified_failure_obj.get("spec_quote", "")),
-                                    spec_text,
-                                    masked_joined,
-                                    language=lang,
-                                )
-                                raw_verdict = str(verified_failure_obj.get("verdict", "AMBIGUOUS_SPEC"))
-                                if raw_verdict == "CONFIRMED_BUG" and not quote_verified:
-                                    raw_verdict = "AMBIGUOUS_SPEC"
-                                verdict = raw_verdict
-                                reported = verdict == "CONFIRMED_BUG"
-                                f2p_catch = reported and (not c3_buggy_pass)
-                                p2f_fp = reported and (not c3_fixed_pass)
+                                if lang == "python" and "<suite>" not in confirmed_names:
+                                    filtered_code = filter_python_test_file(test_code, confirmed_names)
+                                else:
+                                    filtered_code = test_code
+                                if not filtered_code.strip():
+                                    buggy_status_out = "pass"
+                                    fixed_status_out = "pass"
+                                    f2p_catch = False
+                                    p2f_fp = False
+                                else:
+                                    fb_st, fb_out = run_sandbox_check(
+                                        args.sandbox_cmd, task, filtered_code, side="buggy"
+                                    )
+                                    ff_st, ff_out = run_sandbox_check(
+                                        args.sandbox_cmd, task, filtered_code, side="fixed"
+                                    )
+                                    if fb_st == "error" or ff_st == "error":
+                                        eval_status = "error"
+                                        buggy_status_out = fb_st
+                                        fixed_status_out = ff_st
+                                        error_msg = f"filtered sandbox error (buggy={fb_st}, fixed={ff_st}): {fb_out or ff_out}"[:1000]
+                                    else:
+                                        buggy_status_out = fb_st
+                                        fixed_status_out = ff_st
+                                        f2p_catch, p2f_fp = compute_f2p_p2f(fb_st, ff_st)
                 except Exception as exc:
                     eval_status = "error"
                     error_msg = str(exc)
@@ -1066,6 +1406,10 @@ def main(argv: list[str] | None = None) -> int:
                 "leak_findings": leak_findings,
                 "test_syntax_ok": test_syntax_ok,
                 "repair_attempts": repair_attempts,
+                "buggy_status": buggy_status_out,
+                "fixed_status": fixed_status_out,
+                "n_failing_tests": n_failing_tests,
+                "n_confirmed_tests": n_confirmed_tests,
                 "f2p_catch": f2p_catch,
                 "p2f_false_positive": p2f_fp,
                 "verdict": verdict,
@@ -1091,7 +1435,7 @@ def main(argv: list[str] | None = None) -> int:
     for row in rows:
         print(
             f"  {row['condition']}: n={row['n_tasks']} eval={row['n_evaluated']} "
-            f"F2P={row['f2p_rate']} P2F={row['p2f_rate']} "
+            f"F2P={row['f2p_rate']} P2F={row['p2f_rate']} Prec={row['precision']} "
             f"avg_rt={row['avg_runtime_s']}s est_pt={row['avg_estimated_prompt_tokens']} "
             f"cost=${row['total_token_cost_usd']} "
             f"schema={row['schema_valid_rate']} leak_ok={row['leak_check_pass_rate']}"

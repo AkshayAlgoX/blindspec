@@ -418,6 +418,34 @@ def test_judge_quote_enforcement_rules() -> None:
         language="typescript",
     )
 
+    # Markdown formatting in GitHub issues (backticks, bullets, blockquotes, wrapped lines, bold)
+    # normalizes cleanly while still rejecting paraphrases and mid-sentence fragments.
+    md_spec = (
+        "## Behavior\n\n"
+        "> - Must call `prepend_prolog(content, prolog)` when the\n"
+        ">   input contains a **non-empty** `prolog`.\n"
+    )
+    assert is_exact_spec_quote(
+        "Must call prepend_prolog(content, prolog) when the input contains a non-empty prolog.",
+        md_spec,
+        "",
+    )
+    assert is_exact_spec_quote(
+        "Must call `prepend_prolog(content, prolog)` when the input contains a non-empty `prolog`.",
+        md_spec,
+        "",
+    )
+    assert not is_exact_spec_quote(
+        "Should invoke prepend_prolog(content, prolog) when prolog is non-empty.",
+        md_spec,
+        "",
+    )
+    assert not is_exact_spec_quote(
+        "when the input contains a non-empty prolog.",
+        md_spec,
+        "",
+    )
+
 
 def test_filter_handles_timeout_and_collection_errors_and_all_pass(
     tmp_path: Path,
