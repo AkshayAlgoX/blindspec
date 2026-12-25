@@ -447,6 +447,110 @@ def test_judge_quote_enforcement_rules() -> None:
     )
 
 
+def test_informal_github_issue_judge_prompts_and_quote_rules() -> None:
+    """Informal GitHub issue phrasing counts as valid spec; paraphrases/fabrications/underspecified fail."""
+    from src.filter import TestCaseFailure, build_batch_judge_prompts, build_judge_prompts
+
+    informal_spec = (
+        "Require a non-empty name for Blueprints\n"
+        "Things do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\n"
+        "It would be helpful if a `ValueError` was raised when trying to do that."
+    )
+    masked_src = "class Blueprint:\n    def __init__(self, name: str):\n        ...\n"
+    failing_test = "def test_empty_name():\n    with pytest.raises(ValueError):\n        Blueprint('')"
+    ce = "Failed: DID NOT RAISE <class 'ValueError'>"
+
+    # Both single and batched Judge prompts explicitly treat informal GitHub issue wording as valid spec,
+    # while keeping AMBIGUOUS_SPEC and TEST_ERROR categories strict.
+    single_sys, _ = build_judge_prompts(informal_spec, masked_src, failing_test, ce)
+    batch_sys, _ = build_batch_judge_prompts(
+        informal_spec,
+        masked_src,
+        [
+            TestCaseFailure(
+                test_name="test_empty_name",
+                symbol="Blueprint.__init__",
+                failing_test=failing_test,
+                shrunk_counterexample=ce,
+                error_kind="failure",
+                raw_message=ce,
+            )
+        ],
+    )
+    for sys_p in (single_sys, batch_sys):
+        assert "informal GitHub issue" in sys_p
+        assert "It would be helpful if" in sys_p
+        assert "Expected X / Actual Y" in sys_p
+        assert "TEST_ERROR" in sys_p
+        assert "broken test setup" in sys_p
+        assert "AMBIGUOUS_SPEC" in sys_p
+        assert "genuinely silent" in sys_p
+
+    # Verbatim quote from informal issue passes (with or without backticks).
+    accepted = judge_failure(
+        informal_spec,
+        masked_src,
+        failing_test,
+        ce,
+        symbol="Blueprint.__init__",
+        llm_fn=lambda _s, _u: json.dumps(
+            {
+                "verdict": "CONFIRMED_BUG",
+                "spec_quote": "It would be helpful if a ValueError was raised when trying to do that.",
+            }
+        ),
+    )
+    assert accepted["verdict"] == "CONFIRMED_BUG"
+
+    # Paraphrased quote is still rejected as AMBIGUOUS_SPEC.
+    paraphrased = judge_failure(
+        informal_spec,
+        masked_src,
+        failing_test,
+        ce,
+        symbol="Blueprint.__init__",
+        llm_fn=lambda _s, _u: json.dumps(
+            {
+                "verdict": "CONFIRMED_BUG",
+                "spec_quote": "Empty blueprint names should raise ValueError.",
+            }
+        ),
+    )
+    assert paraphrased["verdict"] == "AMBIGUOUS_SPEC"
+    assert paraphrased["spec_quote"] == ""
+
+    # Fabricated quote for unmentioned edge case is still rejected.
+    fabricated = judge_failure(
+        informal_spec,
+        masked_src,
+        "def test_whitespace_name(): pytest.raises(ValueError, Blueprint, '   ')",
+        ce,
+        symbol="Blueprint.__init__",
+        llm_fn=lambda _s, _u: json.dumps(
+            {
+                "verdict": "CONFIRMED_BUG",
+                "spec_quote": "Whitespace-only names must raise ValueError.",
+            }
+        ),
+    )
+    assert fabricated["verdict"] == "AMBIGUOUS_SPEC"
+    assert fabricated["spec_quote"] == ""
+
+    # Genuinely underspecified test judged AMBIGUOUS_SPEC stays AMBIGUOUS_SPEC.
+    underspec = judge_failure(
+        informal_spec,
+        masked_src,
+        "def test_max_name_len(): Blueprint('a' * 500)",
+        ce,
+        symbol="Blueprint.__init__",
+        llm_fn=lambda _s, _u: json.dumps(
+            {"verdict": "AMBIGUOUS_SPEC", "spec_quote": ""}
+        ),
+    )
+    assert underspec["verdict"] == "AMBIGUOUS_SPEC"
+    assert underspec["spec_quote"] == ""
+
+
 def test_filter_handles_timeout_and_collection_errors_and_all_pass(
     tmp_path: Path,
 ) -> None:
