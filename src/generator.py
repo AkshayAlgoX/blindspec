@@ -1,0 +1,959 @@
+"""BlindSpec test generator.
+
+Generates boundary and property-based tests strictly from a MaskedContract
+(never raw source code), supporting Gemini, OpenAI, and Anthropic via
+environment variables, with syntax/import auto-repair retries.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any
+import urllib.error
+import urllib.request
+
+try:
+    import tree_sitter
+    import tree_sitter_typescript
+except ImportError:  # pragma: no cover - optional dependency fallback
+    tree_sitter = None  # type: ignore[assignment]
+    tree_sitter_typescript = None  # type: ignore[assignment]
+
+
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "contracts" / "schema.json"
+
+DEFAULT_MODELS = {
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-sonnet-4-20250514",
+}
+
+DEFAULT_BASE_URLS = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+}
+
+_TS_SUFFIXES = (".tsx", ".ts", ".mts", ".cts")
+_VALID_LANGUAGES = frozenset({"python", "typescript"})
+_VALID_VERDICTS = frozenset({"CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR"})
+_TS_FUNCTION_NODES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "method_definition",
+        "function_expression",
+        "arrow_function",
+    }
+)
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_FENCE_RE = re.compile(r"```([A-Za-z0-9_+-]*)\s*\r?\n(.*?)```", re.DOTALL)
+_TS_IMPORT_RE = re.compile(
+    r"""^\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]""",
+    re.MULTILINE,
+)
+
+LLMFn = Callable[[str, str], str]
+
+
+class ContractValidationError(ValueError):
+    """Raised when a MaskedContract or VerifiedFailure violates schema.json."""
+
+
+class TestGenerationError(RuntimeError):
+    """Raised when generated tests fail validation after all repair retries."""
+
+    __test__ = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        last_code: str = "",
+        last_error: str = "",
+        attempts: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.last_code = last_code
+        self.last_error = last_error
+        self.attempts = attempts
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """Resolved provider configuration for LLM requests."""
+
+    provider: str
+    api_key: str
+    model: str
+    base_url: str
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """Output and retry metadata from test generation."""
+
+    code: str
+    language: str
+    file_path: str
+    target_module: str
+    attempts: int
+    repair_errors: list[str] = field(default_factory=list)
+
+
+def load_schema() -> dict[str, Any]:
+    """Load the shared BlindSpec JSON Schema from contracts/schema.json."""
+    with SCHEMA_PATH.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _schema_required_keys(def_name: str) -> frozenset[str]:
+    schema = load_schema()
+    definition = schema["$defs"][def_name]
+    return frozenset(definition["required"])
+
+
+def _is_relative_posix_path(value: str) -> bool:
+    if not value or not value.strip() or "\x00" in value:
+        return False
+    if "\\" in value or value.startswith("/") or _WINDOWS_DRIVE_RE.match(value):
+        return False
+    parts = PurePosixPath(value).parts
+    return ".." not in parts and len(parts) > 0
+
+
+def _assert_python_bodies_masked(masked_source: str) -> None:
+    if not masked_source.strip():
+        return
+    try:
+        tree = ast.parse(masked_source)
+    except SyntaxError as exc:
+        raise ContractValidationError(
+            f"Python masked_source is not valid syntax: {exc.msg} (line {exc.lineno})"
+        ) from exc
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for idx, stmt in enumerate(node.body):
+            if (
+                idx == 0
+                and isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                continue
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and stmt.value.value is Ellipsis
+            ):
+                continue
+            if isinstance(stmt, ast.Pass):
+                continue
+            raise ContractValidationError(
+                f"masked_source leaks unmasked body in Python function '{node.name}' "
+                f"(line {getattr(stmt, 'lineno', '?')})."
+            )
+
+
+def _ts_language(file_path: str) -> Any:
+    if tree_sitter is None or tree_sitter_typescript is None:
+        return None
+    raw_lang = (
+        tree_sitter_typescript.language_tsx()
+        if file_path.endswith(".tsx")
+        else tree_sitter_typescript.language_typescript()
+    )
+    return tree_sitter.Language(raw_lang)
+
+
+def _assert_ts_bodies_masked(masked_source: str, file_path: str) -> None:
+    if not masked_source.strip():
+        return
+    lang = _ts_language(file_path)
+    if lang is None:
+        return
+    parser = tree_sitter.Parser(lang)
+    tree = parser.parse(masked_source.encode("utf-8"))
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in _TS_FUNCTION_NODES and not node.has_error:
+            body = node.child_by_field_name("body")
+            if body is not None and body.type == "statement_block":
+                non_comment = [
+                    child for child in body.named_children if child.type != "comment"
+                ]
+                if non_comment:
+                    line = non_comment[0].start_point[0] + 1
+                    raise ContractValidationError(
+                        "masked_source leaks unmasked body in TypeScript function "
+                        f"(line {line})."
+                    )
+        stack.extend(node.children)
+
+
+def validate_masked_contract(contract: Any) -> dict[str, Any]:
+    """Validate and copy a MaskedContract mapping strictly against schema.json.
+
+    Rejects extra keys (e.g. raw_source) and unmasked function bodies.
+    """
+    if not isinstance(contract, Mapping):
+        raise ContractValidationError(
+            f"MaskedContract must be a mapping, got {type(contract).__name__}."
+        )
+
+    required = _schema_required_keys("MaskedContract")
+    actual = frozenset(contract.keys())
+    extra = sorted(actual - required)
+    if extra:
+        raise ContractValidationError(
+            f"Unexpected fields in MaskedContract (additionalProperties=false): {extra}"
+        )
+    missing = sorted(required - actual)
+    if missing:
+        raise ContractValidationError(
+            f"Missing required fields in MaskedContract: {missing}"
+        )
+
+    file_path = contract["file_path"]
+    if not isinstance(file_path, str) or not _is_relative_posix_path(file_path):
+        raise ContractValidationError(
+            "MaskedContract.file_path must be a non-empty repository-relative POSIX path."
+        )
+
+    language = contract["language"]
+    if not isinstance(language, str) or language not in _VALID_LANGUAGES:
+        raise ContractValidationError(
+            f"MaskedContract.language must be one of {sorted(_VALID_LANGUAGES)}, got {language!r}."
+        )
+
+    spec_text = contract["spec_text"]
+    if not isinstance(spec_text, str):
+        raise ContractValidationError("MaskedContract.spec_text must be a string.")
+
+    masked_source = contract["masked_source"]
+    if not isinstance(masked_source, str):
+        raise ContractValidationError("MaskedContract.masked_source must be a string.")
+
+    changed_symbols = contract["changed_symbols"]
+    if not isinstance(changed_symbols, list) or not all(
+        isinstance(sym, str) for sym in changed_symbols
+    ):
+        raise ContractValidationError(
+            "MaskedContract.changed_symbols must be a list of strings."
+        )
+
+    if language == "python":
+        _assert_python_bodies_masked(masked_source)
+    else:
+        _assert_ts_bodies_masked(masked_source, file_path)
+
+    return {
+        "file_path": file_path,
+        "language": language,
+        "spec_text": spec_text,
+        "masked_source": masked_source,
+        "changed_symbols": list(changed_symbols),
+    }
+
+
+def validate_verified_failure(failure: Any) -> dict[str, Any]:
+    """Validate and copy a VerifiedFailure mapping strictly against schema.json."""
+    if not isinstance(failure, Mapping):
+        raise ContractValidationError(
+            f"VerifiedFailure must be a mapping, got {type(failure).__name__}."
+        )
+
+    required = _schema_required_keys("VerifiedFailure")
+    actual = frozenset(failure.keys())
+    extra = sorted(actual - required)
+    if extra:
+        raise ContractValidationError(
+            f"Unexpected fields in VerifiedFailure (additionalProperties=false): {extra}"
+        )
+    missing = sorted(required - actual)
+    if missing:
+        raise ContractValidationError(
+            f"Missing required fields in VerifiedFailure: {missing}"
+        )
+
+    for key in ("symbol", "test_code", "spec_quote"):
+        if not isinstance(failure[key], str):
+            raise ContractValidationError(f"VerifiedFailure.{key} must be a string.")
+
+    verdict = failure["verdict"]
+    if not isinstance(verdict, str) or verdict not in _VALID_VERDICTS:
+        raise ContractValidationError(
+            f"VerifiedFailure.verdict must be one of {sorted(_VALID_VERDICTS)}, got {verdict!r}."
+        )
+
+    counterexample = failure["minimal_counterexample"]
+    try:
+        json.dumps(counterexample, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ContractValidationError(
+            f"VerifiedFailure.minimal_counterexample must be valid JSON: {exc}"
+        ) from exc
+
+    return {
+        "symbol": failure["symbol"],
+        "test_code": failure["test_code"],
+        "minimal_counterexample": counterexample,
+        "verdict": verdict,
+        "spec_quote": failure["spec_quote"],
+    }
+
+
+def resolve_llm_config(
+    provider: str | None = None,
+    model: str | None = None,
+) -> LLMConfig:
+    """Resolve LLM provider, API key, model, and base URL from environment vars."""
+    selected = (provider or os.environ.get("BLINDSPEC_PROVIDER") or "").strip().lower()
+
+    if not selected:
+        if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+            selected = "gemini"
+        elif os.environ.get("OPENAI_API_KEY"):
+            selected = "openai"
+        elif os.environ.get("ANTHROPIC_API_KEY"):
+            selected = "anthropic"
+        else:
+            raise RuntimeError(
+                "No LLM provider configured. Set BLINDSPEC_PROVIDER and one of: "
+                "GEMINI_API_KEY/GOOGLE_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY."
+            )
+
+    if selected not in DEFAULT_MODELS:
+        raise RuntimeError(
+            f"Unsupported LLM provider {selected!r}. Expected one of: "
+            f"{sorted(DEFAULT_MODELS)}."
+        )
+
+    if selected == "gemini":
+        api_key = (
+            os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        ).strip()
+        if not api_key:
+            raise RuntimeError(
+                "Gemini provider selected, but GEMINI_API_KEY / GOOGLE_API_KEY is not set."
+            )
+        resolved_model = (
+            model
+            or os.environ.get("GEMINI_MODEL")
+            or os.environ.get("BLINDSPEC_MODEL")
+            or DEFAULT_MODELS["gemini"]
+        ).strip()
+        base_url = (
+            os.environ.get("GEMINI_BASE_URL") or DEFAULT_BASE_URLS["gemini"]
+        ).rstrip("/")
+    elif selected == "openai":
+        api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+        if not api_key:
+            raise RuntimeError("OpenAI provider selected, but OPENAI_API_KEY is not set.")
+        resolved_model = (
+            model
+            or os.environ.get("OPENAI_MODEL")
+            or os.environ.get("BLINDSPEC_MODEL")
+            or DEFAULT_MODELS["openai"]
+        ).strip()
+        base_url = (
+            os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URLS["openai"]
+        ).rstrip("/")
+    else:
+        api_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "Anthropic provider selected, but ANTHROPIC_API_KEY is not set."
+            )
+        resolved_model = (
+            model
+            or os.environ.get("ANTHROPIC_MODEL")
+            or os.environ.get("BLINDSPEC_MODEL")
+            or DEFAULT_MODELS["anthropic"]
+        ).strip()
+        base_url = (
+            os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URLS["anthropic"]
+        ).rstrip("/")
+
+    return LLMConfig(
+        provider=selected,
+        api_key=api_key,
+        model=resolved_model,
+        base_url=base_url,
+    )
+
+
+def _post_json(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: float,
+) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"LLM HTTP {exc.code} from {url}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"LLM network error calling {url}: {exc.reason}") from exc
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"LLM returned invalid JSON response: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError("LLM returned unexpected non-object JSON payload.")
+    return parsed
+
+
+def call_llm(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    timeout: float = 60.0,
+) -> str:
+    """Call Gemini, OpenAI, or Anthropic REST API using environment credentials."""
+    cfg = resolve_llm_config(provider=provider, model=model)
+
+    if cfg.provider == "gemini":
+        url = f"{cfg.base_url}/models/{cfg.model}:generateContent"
+        headers = {"x-goog-api-key": cfg.api_key}
+        payload: dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {"temperature": 0.2},
+        }
+        data = _post_json(url, headers, payload, timeout=timeout)
+        candidates = data.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+    elif cfg.provider == "openai":
+        url = f"{cfg.base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {cfg.api_key}"}
+        payload = {
+            "model": cfg.model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        data = _post_json(url, headers, payload, timeout=timeout)
+        choices = data.get("choices") or []
+        message = choices[0].get("message") or {} if choices else {}
+        content = message.get("content", "")
+        text = content if isinstance(content, str) else ""
+    else:
+        url = f"{cfg.base_url}/v1/messages"
+        headers = {
+            "x-api-key": cfg.api_key,
+            "anthropic-version": "2023-06-01",
+        }
+        payload = {
+            "model": cfg.model,
+            "max_tokens": 4096,
+            "temperature": 0.2,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        data = _post_json(url, headers, payload, timeout=timeout)
+        blocks = data.get("content") or []
+        text = "".join(
+            b.get("text", "")
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+
+    if not text.strip():
+        raise RuntimeError(f"LLM provider '{cfg.provider}' returned empty text.")
+    return text
+
+
+def target_module_from_path(file_path: str, language: str = "python") -> str:
+    """Derive the importable module path for a repo-relative POSIX file path."""
+    path = PurePosixPath(file_path)
+    if language == "python":
+        without_ext = path.with_suffix("") if path.suffix == ".py" else path
+        parts = list(without_ext.parts)
+        if parts and parts[-1] == "__init__":
+            parts.pop()
+        return ".".join(parts)
+
+    raw = path.as_posix()
+    for suffix in _TS_SUFFIXES:
+        if raw.endswith(suffix):
+            raw = raw[: -len(suffix)]
+            break
+    if raw.endswith("/index"):
+        raw = raw[: -len("/index")]
+    if not raw.startswith("./") and not raw.startswith("../"):
+        raw = f"./{raw}"
+    return raw
+
+
+def extract_code_block(response: str, language: str) -> str:
+    """Extract the primary code block from an LLM response."""
+    preferred_tags = (
+        {"python", "py"}
+        if language == "python"
+        else {"typescript", "ts", "tsx"}
+    )
+    matches = list(_FENCE_RE.finditer(response))
+    if not matches:
+        return response.strip()
+
+    preferred = [
+        m.group(2).strip()
+        for m in matches
+        if m.group(1).strip().lower() in preferred_tags
+    ]
+    if preferred:
+        return max(preferred, key=len)
+    return max((m.group(2).strip() for m in matches), key=len)
+
+
+def build_generation_prompts(contract: Mapping[str, Any]) -> tuple[str, str]:
+    """Build (system_prompt, user_prompt) using ONLY MaskedContract fields."""
+    valid = validate_masked_contract(contract)
+    target_module = target_module_from_path(valid["file_path"], valid["language"])
+    symbols_text = ", ".join(valid["changed_symbols"]) or "(none specified)"
+
+    if valid["language"] == "python":
+        system_prompt = (
+            "You are BlindSpec, a blind specification-based test generator.\n"
+            "You see ONLY the specification and masked signatures/docstrings — never the implementation.\n"
+            "Emit a self-contained Python test file using pytest and Hypothesis.\n"
+            "Requirements:\n"
+            f"- Import changed symbols from `{target_module}`.\n"
+            "- Write explicit boundary/edge-case pytest tests (empty, zero, negative, min/max, exact boundaries).\n"
+            "- Write Hypothesis property-based tests using `@given(...)` and `@settings(max_examples=100, deadline=None)`.\n"
+            "- Assert ONLY behavior explicitly required by `spec_text` or docstrings in `masked_source`.\n"
+            "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
+            "- Name test functions clearly after the symbol under test (e.g., `test_<symbol>_...`).\n"
+            "- Return ONLY valid Python code inside a single ```python code block."
+        )
+    else:
+        system_prompt = (
+            "You are BlindSpec, a blind specification-based test generator.\n"
+            "You see ONLY the specification and masked signatures/JSDoc — never the implementation.\n"
+            "Emit a self-contained TypeScript test file using vitest and fast-check.\n"
+            "Requirements:\n"
+            "- Import `{ describe, it, expect }` from `'vitest'` and `fc` from `'fast-check'`.\n"
+            f"- Import changed symbols from `'{target_module}'`.\n"
+            "- Write explicit boundary/edge-case `it(...)` tests (empty, zero, negative, min/max, exact boundaries).\n"
+            "- Write fast-check property-based tests using `fc.assert(fc.property(...))`.\n"
+            "- Assert ONLY behavior explicitly required by `spec_text` or JSDoc in `masked_source`.\n"
+            "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
+            "- Return ONLY valid TypeScript code inside a single ```typescript code block."
+        )
+
+    user_prompt = (
+        f"File path: {valid['file_path']}\n"
+        f"Language: {valid['language']}\n"
+        f"Import module: {target_module}\n"
+        f"Changed symbols: {symbols_text}\n\n"
+        f"Specification:\n{valid['spec_text']}\n\n"
+        f"Masked source:\n```{valid['language']}\n{valid['masked_source']}\n```"
+    )
+    return system_prompt, user_prompt
+
+
+def build_repair_prompts(
+    contract: Mapping[str, Any],
+    previous_code: str,
+    error_message: str,
+) -> tuple[str, str]:
+    """Build repair prompts fixing syntax/import errors without leaking raw source."""
+    valid = validate_masked_contract(contract)
+    system_prompt, contract_prompt = build_generation_prompts(valid)
+    repair_system = (
+        f"{system_prompt}\n\n"
+        "You are repairing a syntax or import error in the previously generated test file.\n"
+        "Fix ONLY the syntax/import error while keeping boundary and property-based coverage.\n"
+        f"Return ONLY the corrected {valid['language']} test file inside a single code block."
+    )
+    repair_user = (
+        f"{contract_prompt}\n\n"
+        f"Previous generated tests:\n```{valid['language']}\n{previous_code}\n```\n\n"
+        f"Error to fix:\n{error_message}"
+    )
+    return repair_system, repair_user
+
+
+def _defined_python_symbols(masked_source: str) -> set[str]:
+    names: set[str] = set()
+    if not masked_source.strip():
+        return names
+    try:
+        tree = ast.parse(masked_source)
+    except SyntaxError:
+        return names
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+def _module_exists_in_repo(top_level: str, repo_root: Path | None) -> bool:
+    if repo_root is None:
+        return False
+    return (
+        (repo_root / f"{top_level}.py").is_file()
+        or (repo_root / top_level / "__init__.py").is_file()
+        or (repo_root / top_level).is_dir()
+    )
+
+
+def _check_python_ast_imports(
+    tree: ast.Module,
+    valid_contract: dict[str, Any],
+    repo_root: Path | None,
+) -> str | None:
+    target_module = target_module_from_path(valid_contract["file_path"], "python")
+    target_top = target_module.split(".")[0] if target_module else ""
+    allowed_target_symbols = _defined_python_symbols(valid_contract["masked_source"])
+    allowed_target_symbols.update(
+        sym.split(".")[0] for sym in valid_contract["changed_symbols"] if sym
+    )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top == target_top or _module_exists_in_repo(top, repo_root):
+                    continue
+                try:
+                    spec = importlib.util.find_spec(top)
+                except (ImportError, ValueError):
+                    spec = None
+                if spec is None:
+                    return f"ImportError: cannot find module '{alias.name}' (line {node.lineno})"
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                return (
+                    f"ImportError: relative imports are not allowed in generated tests "
+                    f"(line {node.lineno})"
+                )
+            mod = node.module or ""
+            top = mod.split(".")[0] if mod else ""
+            if mod == target_module:
+                if repo_root is None and allowed_target_symbols:
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        if alias.name not in allowed_target_symbols:
+                            return (
+                                f"ImportError: cannot import name '{alias.name}' "
+                                f"from '{mod}' (line {node.lineno})"
+                            )
+                continue
+            if top and (top == target_top or _module_exists_in_repo(top, repo_root)):
+                continue
+            if not top:
+                continue
+            try:
+                spec = importlib.util.find_spec(top)
+            except (ImportError, ValueError):
+                spec = None
+            if spec is None:
+                return f"ImportError: cannot find module '{mod}' (line {node.lineno})"
+    return None
+
+
+def _check_python_collect(
+    test_code: str,
+    repo_root: Path,
+    python_executable: str | None,
+    timeout: float,
+) -> str | None:
+    exe = python_executable or sys.executable
+    env = os.environ.copy()
+    repo_str = str(repo_root.resolve())
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{repo_str}{os.pathsep}{existing_pp}" if existing_pp else repo_str
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    with tempfile.TemporaryDirectory(prefix="blindspec_check_") as tmpdir:
+        test_file = Path(tmpdir) / "test_blindspec_check.py"
+        test_file.write_text(test_code, encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                [
+                    exe,
+                    "-m",
+                    "pytest",
+                    str(test_file),
+                    "--collect-only",
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                    "-o",
+                    "addopts=",
+                ],
+                cwd=repo_str,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return f"TimeoutError: pytest --collect-only exceeded {timeout:.1f}s"
+
+    if proc.returncode != 0:
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return output[:2000] or f"pytest --collect-only exited with code {proc.returncode}"
+    return None
+
+
+def _find_first_ts_error(root: Any) -> Any | None:
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "ERROR" or node.is_missing:
+            return node
+        for child in reversed(node.children):
+            if child.has_error or child.is_missing:
+                stack.append(child)
+    return None
+
+
+def _check_ts_delimiters(code: str) -> str | None:
+    pairs = {")": "(", "}": "{", "]": "["}
+    stack: list[tuple[str, int]] = []
+    i = 0
+    line = 1
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "\n":
+            line += 1
+        elif ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i = code.find("\n", i + 2)
+            if i == -1:
+                break
+            line += 1
+        elif ch == "/" and i + 1 < n and code[i + 1] == "*":
+            end = code.find("*/", i + 2)
+            if end == -1:
+                return f"SyntaxError: unterminated block comment starting at line {line}"
+            line += code.count("\n", i, end + 2)
+            i = end + 1
+        elif ch in {"'", '"', "`"}:
+            quote = ch
+            start_line = line
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == "\n":
+                    line += 1
+                if code[i] == quote:
+                    break
+                i += 1
+            else:
+                return f"SyntaxError: unterminated string literal starting at line {start_line}"
+        elif ch in "({[":
+            stack.append((ch, line))
+        elif ch in ")}]":
+            if not stack or stack[-1][0] != pairs[ch]:
+                return f"SyntaxError: unexpected '{ch}' at line {line}"
+            stack.pop()
+        i += 1
+    if stack:
+        unclosed, open_line = stack[-1]
+        return f"SyntaxError: unclosed '{unclosed}' from line {open_line}"
+    return None
+
+
+def _check_ts_imports(code: str, repo_root: Path | None) -> str | None:
+    if repo_root is None:
+        return None
+    node_modules = repo_root / "node_modules"
+    for spec in _TS_IMPORT_RE.findall(code):
+        if spec.startswith("."):
+            candidate = (repo_root / spec).resolve()
+            variants = [
+                candidate,
+                *(candidate.with_suffix(ext) for ext in (*_TS_SUFFIXES, ".js", ".jsx")),
+                *(candidate / f"index{ext}" for ext in (*_TS_SUFFIXES, ".js", ".jsx")),
+            ]
+            if not any(p.is_file() for p in variants):
+                return f"ImportError: cannot resolve relative import '{spec}'"
+        elif node_modules.is_dir():
+            if spec.startswith("@"):
+                pkg_parts = spec.split("/")[:2]
+            else:
+                pkg_parts = [spec.split("/")[0]]
+            pkg_dir = node_modules.joinpath(*pkg_parts)
+            if not pkg_dir.exists():
+                return f"ImportError: package '{spec}' is not installed in node_modules"
+    return None
+
+
+def check_generated_tests(
+    test_code: str,
+    contract: Mapping[str, Any],
+    *,
+    repo_root: str | Path | None = None,
+    python_executable: str | None = None,
+    timeout: float = 15.0,
+) -> str | None:
+    """Validate generated test syntax and imports. Returns an error string or None."""
+    valid = validate_masked_contract(contract)
+    if not test_code or not test_code.strip():
+        return "SyntaxError: generated test code is empty."
+
+    root_path = Path(repo_root).resolve() if repo_root is not None else None
+
+    if valid["language"] == "python":
+        try:
+            tree = ast.parse(test_code, filename="<generated_test>")
+            compile(test_code, "<generated_test>", "exec")
+        except SyntaxError as exc:
+            return f"SyntaxError: {exc.msg} (line {exc.lineno}, col {exc.offset})"
+
+        import_err = _check_python_ast_imports(tree, valid, root_path)
+        if import_err is not None:
+            return import_err
+
+        if root_path is not None:
+            return _check_python_collect(test_code, root_path, python_executable, timeout)
+        return None
+
+    lang = _ts_language(valid["file_path"])
+    if lang is not None:
+        parser = tree_sitter.Parser(lang)
+        tree = parser.parse(test_code.encode("utf-8"))
+        if tree.root_node.has_error:
+            err_node = _find_first_ts_error(tree.root_node)
+            if err_node is not None:
+                line, col = err_node.start_point
+                return f"SyntaxError: TypeScript parse error at line {line + 1}, col {col + 1}"
+            return "SyntaxError: TypeScript parse error in generated tests."
+    else:
+        delim_err = _check_ts_delimiters(test_code)
+        if delim_err is not None:
+            return delim_err
+
+    return _check_ts_imports(test_code, root_path)
+
+
+def generate_tests_with_meta(
+    contract: Mapping[str, Any],
+    *,
+    llm_fn: LLMFn | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    repo_root: str | Path | None = None,
+    max_retries: int = 2,
+    python_executable: str | None = None,
+    timeout: float = 15.0,
+) -> GenerationResult:
+    """Generate and validate tests from a MaskedContract, repairing up to max_retries."""
+    if max_retries < 0:
+        raise ValueError("max_retries must be >= 0.")
+
+    valid = validate_masked_contract(contract)
+    target_module = target_module_from_path(valid["file_path"], valid["language"])
+    invoke_llm: LLMFn = llm_fn or (
+        lambda sys_p, usr_p: call_llm(
+            sys_p, usr_p, provider=provider, model=model, timeout=max(timeout, 60.0)
+        )
+    )
+
+    repair_errors: list[str] = []
+    last_code = ""
+    last_error = ""
+    total_attempts = max_retries + 1
+
+    for attempt in range(1, total_attempts + 1):
+        if attempt == 1:
+            sys_prompt, usr_prompt = build_generation_prompts(valid)
+        else:
+            sys_prompt, usr_prompt = build_repair_prompts(valid, last_code, last_error)
+
+        raw_response = invoke_llm(sys_prompt, usr_prompt)
+        candidate = extract_code_block(raw_response, valid["language"])
+        err = check_generated_tests(
+            candidate,
+            valid,
+            repo_root=repo_root,
+            python_executable=python_executable,
+            timeout=timeout,
+        )
+        if err is None:
+            return GenerationResult(
+                code=candidate,
+                language=valid["language"],
+                file_path=valid["file_path"],
+                target_module=target_module,
+                attempts=attempt,
+                repair_errors=repair_errors,
+            )
+
+        last_code = candidate
+        last_error = err
+        repair_errors.append(err)
+
+    raise TestGenerationError(
+        f"Generated tests still failed validation after {total_attempts} attempt(s): "
+        f"{last_error}",
+        last_code=last_code,
+        last_error=last_error,
+        attempts=total_attempts,
+    )
+
+
+def generate_tests(
+    contract: Mapping[str, Any],
+    *,
+    llm_fn: LLMFn | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    repo_root: str | Path | None = None,
+    max_retries: int = 2,
+    python_executable: str | None = None,
+    timeout: float = 15.0,
+) -> str:
+    """Generate validated boundary + property-based test code from a MaskedContract."""
+    result = generate_tests_with_meta(
+        contract,
+        llm_fn=llm_fn,
+        provider=provider,
+        model=model,
+        repo_root=repo_root,
+        max_retries=max_retries,
+        python_executable=python_executable,
+        timeout=timeout,
+    )
+    return result.code
