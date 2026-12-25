@@ -769,6 +769,74 @@ def _generate_with_repair(
     )
 
 
+def load_upstream_state(
+    log_dir: Path,
+    instance_id: str,
+    parent_cond: str,
+    *,
+    mode: str = "live",
+) -> tuple[dict[str, Any] | None, str]:
+    """Load persisted upstream parent state (C2 for C4_unit, C3 for C4_prop) from JSONL logs.
+
+    Returns (state_dict_or_None, error_reason).
+    """
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", instance_id)
+    path = log_dir / "tasks" / f"{safe_id}.jsonl"
+    if not path.is_file():
+        return None, f"No log file found for {instance_id} to reuse {parent_cond}."
+
+    latest_rec: dict[str, Any] | None = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            rec.get("condition") == parent_cond
+            and rec.get("mode") == mode
+            and rec.get("eval_status") == "ok"
+        ):
+            latest_rec = rec
+
+    if latest_rec is None:
+        return None, f"No completed {mode} {parent_cond} record found for {instance_id}."
+
+    buggy_status = latest_rec.get("buggy_status")
+    fixed_status = latest_rec.get("fixed_status")
+    if buggy_status not in ("pass", "fail") or fixed_status not in ("pass", "fail"):
+        return None, f"Upstream {parent_cond} record for {instance_id} lacks valid buggy_status/fixed_status."
+
+    test_code = latest_rec.get("test_code")
+    buggy_out = latest_rec.get("buggy_out")
+    if buggy_status == "fail" and (not isinstance(test_code, str) or not test_code.strip() or not isinstance(buggy_out, str)):
+        return (
+            None,
+            f"Upstream {parent_cond} record for {instance_id} lacks persisted test_code/buggy_out; "
+            f"re-run {parent_cond} once with the updated runner to enable --reuse-upstream.",
+        )
+
+    return (
+        {
+            "test_code": test_code if isinstance(test_code, str) else "",
+            "buggy_status": buggy_status,
+            "fixed_status": fixed_status,
+            "buggy_out": buggy_out if isinstance(buggy_out, str) else "",
+            "fixed_out": str(latest_rec.get("fixed_out") or ""),
+            "failure_summary": (
+                str(buggy_out or "")
+                if buggy_status == "fail"
+                else (str(latest_rec.get("fixed_out") or "") if fixed_status == "fail" else "ALL_PASSED")
+            ),
+            "prompt_tokens": int(latest_rec.get("prompt_tokens", 0)),
+            "completion_tokens": int(latest_rec.get("completion_tokens", 0)),
+            "est_prompt_tokens": int(latest_rec.get("estimated_prompt_tokens", 0)),
+        },
+        "",
+    )
+
+
 def append_task_log(log_dir: Path, instance_id: str, record: dict[str, Any]) -> Path:
     tasks_dir = log_dir / "tasks"
     tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -997,6 +1065,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip (instance_id, condition) pairs already logged in --log-dir.",
     )
+    parser.add_argument(
+        "--reuse-upstream",
+        action="store_true",
+        help=(
+            "Reuse existing live C2/C3 records from --log-dir when running C4_unit/C4_prop "
+            "without re-calling the LLM for C1/C2/C3, preserving other conditions in summary.csv."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1019,13 +1095,14 @@ def main(argv: list[str] | None = None) -> int:
         if canonical not in conditions:
             conditions.append(canonical)
 
-    for c4_cond, parent_cond in C4_PARENT.items():
-        if c4_cond in conditions and parent_cond not in conditions:
-            print(
-                f"Error: {c4_cond} is a paired ablation over {parent_cond}; include {parent_cond} in --conditions.",
-                file=sys.stderr,
-            )
-            return 2
+    if not args.reuse_upstream:
+        for c4_cond, parent_cond in C4_PARENT.items():
+            if c4_cond in conditions and parent_cond not in conditions:
+                print(
+                    f"Error: {c4_cond} is a paired ablation over {parent_cond}; include {parent_cond} in --conditions (or pass --reuse-upstream).",
+                    file=sys.stderr,
+                )
+                return 2
 
     mode = "dry_run" if args.dry_run else "live"
     provider = args.provider or os.environ.get("BLINDSPEC_PROVIDER", "").strip().lower()
@@ -1069,9 +1146,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: no tasks loaded.", file=sys.stderr)
         return 1
 
-    # Fresh run overwrites stale task logs for selected tasks only if not resuming.
+    # Fresh run overwrites stale task logs for selected tasks only if not resuming or reusing upstream.
     completed = load_completed_keys(args.log_dir, mode=mode) if args.resume else set()
-    if not args.resume:
+    if not args.resume and not args.reuse_upstream:
         tasks_dir = args.log_dir / "tasks"
         if tasks_dir.exists():
             for task in tasks:
@@ -1134,7 +1211,17 @@ def main(argv: list[str] | None = None) -> int:
             t0 = time.perf_counter()
             is_blind = cond in ("C2", "C3", "C4_unit", "C4_prop")
             parent_cond = C4_PARENT.get(cond)
-            p_state = parent_states.get(parent_cond, {}) if parent_cond else {}
+            upstream_err = ""
+            if parent_cond:
+                if parent_cond not in parent_states and args.reuse_upstream:
+                    loaded_state, upstream_err = load_upstream_state(
+                        args.log_dir, iid, parent_cond, mode=mode
+                    )
+                    if loaded_state is not None:
+                        parent_states[parent_cond] = loaded_state
+                p_state = parent_states.get(parent_cond, {})
+            else:
+                p_state = {}
             sys_prompt, user_prompt = build_prompt_for_condition(
                 cond,
                 task,
@@ -1176,9 +1263,12 @@ def main(argv: list[str] | None = None) -> int:
             eval_status = "dry_run" if args.dry_run else "ok"
             error_msg = ""
             test_code = ""
+            buggy_out_saved = ""
+            fixed_out_saved = ""
             repair_attempts = 0
             n_failing_tests = 0
             n_confirmed_tests = 0
+            judge_details: list[dict[str, Any]] = []
             verified_failure_obj: dict[str, Any] | None = None
 
             if args.dry_run:
@@ -1243,6 +1333,8 @@ def main(argv: list[str] | None = None) -> int:
                         else:
                             buggy_status_out = buggy_status
                             fixed_status_out = fixed_status
+                            buggy_out_saved = buggy_out[:8000]
+                            fixed_out_saved = fixed_out[:8000]
                             f2p_catch, p2f_fp = compute_f2p_p2f(buggy_status, fixed_status)
                             if cond in ("C2", "C3"):
                                 parent_states[cond] = {
@@ -1266,7 +1358,7 @@ def main(argv: list[str] | None = None) -> int:
                         est_prompt_tokens += int(p_state.get("est_prompt_tokens", 0))
                         if not p_state or "buggy_status" not in p_state:
                             eval_status = "error"
-                            error_msg = f"{parent_cond} did not complete cleanly; skipping {cond} filter."
+                            error_msg = upstream_err or f"{parent_cond} did not complete cleanly; skipping {cond} filter."
                         elif p_state["buggy_status"] == "pass":
                             # No failing test on buggy commit -> nothing reported as a bug.
                             buggy_status_out = "pass"
@@ -1308,29 +1400,54 @@ def main(argv: list[str] | None = None) -> int:
                             verdicts_seen: list[str] = []
                             quotes_ok: list[bool] = []
                             for idx, case in enumerate(failing_cases):
+                                in_response = idx in parsed_by_id
                                 raw_verdict, raw_quote = parsed_by_id.get(idx, ("AMBIGUOUS_SPEC", ""))
                                 q_ok = verify_spec_quote(
                                     raw_quote, spec_text, masked_joined, language=lang
                                 )
                                 final_verdict = raw_verdict
                                 final_quote = " ".join(raw_quote.split()) if q_ok else ""
-                                if final_verdict == "CONFIRMED_BUG" and not q_ok:
+                                drop_reason = ""
+                                if not in_response:
                                     final_verdict = "AMBIGUOUS_SPEC"
                                     final_quote = ""
+                                    drop_reason = "missing_from_judge_response"
+                                elif final_verdict not in ("CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR"):
+                                    final_verdict = "AMBIGUOUS_SPEC"
+                                    final_quote = ""
+                                    drop_reason = f"invalid_verdict:{raw_verdict}"
+                                elif final_verdict == "CONFIRMED_BUG" and not q_ok:
+                                    final_verdict = "AMBIGUOUS_SPEC"
+                                    final_quote = ""
+                                    drop_reason = "quote_failed_verification"
+                                elif final_verdict == "AMBIGUOUS_SPEC":
+                                    drop_reason = "judge_said_AMBIGUOUS_SPEC"
+                                elif final_verdict == "TEST_ERROR":
+                                    drop_reason = "judge_said_TEST_ERROR"
                                 # Deterministic hydration of symbol, test_code, and minimal_counterexample.
                                 hydrated_vf = {
                                     "symbol": case.symbol,
                                     "test_code": case.failing_test,
                                     "minimal_counterexample": case.shrunk_counterexample,
-                                    "verdict": final_verdict
-                                    if final_verdict in ("CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR")
-                                    else "AMBIGUOUS_SPEC",
+                                    "verdict": final_verdict,
                                     "spec_quote": final_quote,
                                 }
                                 vf_errors = validate_verified_failure(hydrated_vf, schema)
                                 schema_errors.extend(vf_errors)
                                 verdicts_seen.append(hydrated_vf["verdict"])
                                 quotes_ok.append(q_ok)
+                                judge_details.append(
+                                    {
+                                        "id": idx,
+                                        "test_name": case.test_name,
+                                        "symbol": case.symbol,
+                                        "raw_verdict": raw_verdict,
+                                        "raw_spec_quote": raw_quote,
+                                        "quote_verified": q_ok,
+                                        "final_verdict": hydrated_vf["verdict"],
+                                        "drop_reason": drop_reason,
+                                    }
+                                )
                                 if hydrated_vf["verdict"] == "CONFIRMED_BUG":
                                     confirmed_names.add(case.test_name)
 
@@ -1414,6 +1531,10 @@ def main(argv: list[str] | None = None) -> int:
                 "p2f_false_positive": p2f_fp,
                 "verdict": verdict,
                 "quote_verified": quote_verified,
+                "judge_details": judge_details,
+                "test_code": test_code[:16000] if cond in ("C1", "C2", "C3") else "",
+                "buggy_out": buggy_out_saved if cond in ("C1", "C2", "C3") else "",
+                "fixed_out": fixed_out_saved if cond in ("C1", "C2", "C3") else "",
                 "runtime_s": round(runtime_s, 6),
                 "estimated_prompt_tokens": est_prompt_tokens,
                 "prompt_tokens": prompt_tokens,
@@ -1426,9 +1547,10 @@ def main(argv: list[str] | None = None) -> int:
             append_task_log(args.log_dir, iid, log_record)
 
     task_ids = {t["instance_id"] for t in tasks}
-    all_records = collect_latest_records(args.log_dir, task_ids, conditions, mode=mode)
+    summary_conditions = list(ALL_CONDITIONS) if args.reuse_upstream else conditions
+    all_records = collect_latest_records(args.log_dir, task_ids, summary_conditions, mode=mode)
     rows = write_summary_csv(
-        args.summary_csv, all_records, conditions, mode=mode, model=model
+        args.summary_csv, all_records, summary_conditions, mode=mode, model=model
     )
 
     print(f"\nSummary written to {args.summary_csv}:")

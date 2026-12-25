@@ -475,3 +475,195 @@ def test_run_eval_f2p_precision_c4_hydration_per_test_filter_and_leak_audit(
     assert csv_rows["C4_prop_c3_spec_ambiguity_filter"]["f2p_rate"] == "1.0000"
     assert csv_rows["C4_prop_c3_spec_ambiguity_filter"]["p2f_rate"] == "0.0000"
     assert csv_rows["C4_prop_c3_spec_ambiguity_filter"]["precision"] == "1.0000"
+
+
+def test_run_eval_reuse_upstream_loads_c2_and_runs_only_c4_unit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import csv
+    import run_eval  # type: ignore[import-not-found]
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    task_row = {
+        "instance_id": "acme__calc-2",
+        "repo": "acme/calc",
+        "language": "python",
+        "base_commit": "deadbeef",
+        "source_files": ["pkg/calc.py"],
+        "problem_statement": "add(a, b) must return a + b.",
+        "patch": "diff --git a/pkg/calc.py b/pkg/calc.py\n--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1 +1 @@\n-    return a + b + 1\n+    return a + b\n",
+        "test_patch": "",
+        "fail_to_pass": [],
+    }
+    missing_row = {**task_row, "instance_id": "acme__legacy-3"}
+    (data_dir / "python_slice.jsonl").write_text(
+        json.dumps(task_row) + "\n" + json.dumps(missing_row) + "\n", encoding="utf-8"
+    )
+
+    c2_code = (
+        "from pkg.calc import add\n\n"
+        "def test_add_real():\n"
+        "    assert add(2, 3) == 5\n\n"
+        "def test_add_bogus():\n"
+        "    assert add(2, 3) == 999\n"
+    )
+    c2_buggy_out = (
+        "=== FAILURES ===\n"
+        "___ test_add_real ___\nE   AssertionError: assert 6 == 5\n"
+        "___ test_add_bogus ___\nE   AssertionError: assert 6 == 999\n"
+        "FAILED generated.py::test_add_real - AssertionError\n"
+        "FAILED generated.py::test_add_bogus - AssertionError\n"
+    )
+    log_dir = tmp_path / "logs"
+    tasks_dir = log_dir / "tasks"
+    tasks_dir.mkdir(parents=True)
+
+    # Full persisted C2 record (plus C1 record that must be preserved in summary.csv).
+    (tasks_dir / "acme__calc-2.jsonl").write_text(
+        json.dumps(
+            {
+                "instance_id": "acme__calc-2",
+                "condition": "C1",
+                "condition_label": "C1_code_aware",
+                "mode": "live",
+                "eval_status": "ok",
+                "buggy_status": "fail",
+                "fixed_status": "pass",
+                "f2p_catch": True,
+                "p2f_false_positive": False,
+                "schema_valid": True,
+                "leak_check_passed": True,
+                "test_syntax_ok": True,
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "instance_id": "acme__calc-2",
+                "condition": "C2",
+                "condition_label": "C2_blind_unit",
+                "mode": "live",
+                "eval_status": "ok",
+                "buggy_status": "fail",
+                "fixed_status": "fail",
+                "f2p_catch": False,
+                "p2f_false_positive": True,
+                "prompt_tokens": 100,
+                "completion_tokens": 50,
+                "estimated_prompt_tokens": 100,
+                "schema_valid": True,
+                "leak_check_passed": True,
+                "test_syntax_ok": True,
+                "test_code": c2_code,
+                "buggy_out": c2_buggy_out,
+                "fixed_out": c2_buggy_out,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    # Legacy C2 record missing test_code/buggy_out -> must error explicitly, not fake pass.
+    (tasks_dir / "acme__legacy-3.jsonl").write_text(
+        json.dumps(
+            {
+                "instance_id": "acme__legacy-3",
+                "condition": "C2",
+                "mode": "live",
+                "eval_status": "ok",
+                "buggy_status": "fail",
+                "fixed_status": "pass",
+                "f2p_catch": True,
+                "p2f_false_positive": False,
+                "schema_valid": True,
+                "leak_check_passed": True,
+                "test_syntax_ok": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    llm_calls: list[str] = []
+
+    def fake_llm(provider, api_base, model, sys_p, usr_p):
+        assert "Spec-Ambiguity Judge" in sys_p, "Must NOT call generator LLM when --reuse-upstream is set!"
+        llm_calls.append(sys_p)
+        return (
+            json.dumps(
+                [
+                    {
+                        "id": 0,
+                        "verdict": "CONFIRMED_BUG",
+                        "spec_quote": "add(a, b) must return a + b.",
+                    },
+                    {
+                        "id": 1,
+                        "verdict": "CONFIRMED_BUG",
+                        "spec_quote": "Must return 999.",
+                    },
+                ]
+            ),
+            20,
+            10,
+        )
+
+    def fake_sandbox(_cmd, _task, code, side):
+        assert "test_add_real" in code and "test_add_bogus" not in code
+        return ("fail", "FAILED generated.py::test_add_real") if side == "buggy" else ("pass", "")
+
+    out_csv = tmp_path / "summary.csv"
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
+    monkeypatch.setattr(run_eval, "call_llm", fake_llm)
+    monkeypatch.setattr(run_eval, "run_sandbox_check", fake_sandbox)
+    monkeypatch.setattr(run_eval, "read_files_from_cache", lambda *a, **kw: {})
+
+    rc = run_eval.main(
+        [
+            "--provider", "gemini",
+            "--model", "gemini-3.5-flash-lite",
+            "--languages", "python",
+            "--conditions", "C4_unit",
+            "--reuse-upstream",
+            "--data-dir", str(data_dir),
+            "--log-dir", str(log_dir),
+            "--summary-csv", str(out_csv),
+            "--sandbox-cmd", "unused",
+        ]
+    )
+    assert rc == 0
+    assert len(llm_calls) == 1
+
+    with out_csv.open("r", encoding="utf-8") as fh:
+        rows = {r["condition"]: r for r in csv.DictReader(fh)}
+    # Preserved C1 & C2 rows alongside freshly executed C4_unit!
+    assert "C1_code_aware" in rows
+    assert "C2_blind_unit" in rows
+    assert rows["C4_unit_c2_spec_ambiguity_filter"]["n_evaluated"] == "1"
+    assert rows["C4_unit_c2_spec_ambiguity_filter"]["f2p_rate"] == "1.0000"
+    assert rows["C4_unit_c2_spec_ambiguity_filter"]["p2f_rate"] == "0.0000"
+    assert rows["C4_unit_c2_spec_ambiguity_filter"]["precision"] == "1.0000"
+
+    # Verify judge_details persisted with raw verdict, raw quote, and exact drop_reason.
+    calc2_records = [
+        json.loads(line)
+        for line in (tasks_dir / "acme__calc-2.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    c4u = next(r for r in calc2_records if r["condition"] == "C4_unit")
+    assert len(c4u["judge_details"]) == 2
+    assert c4u["judge_details"][0]["drop_reason"] == ""
+    assert c4u["judge_details"][1]["raw_verdict"] == "CONFIRMED_BUG"
+    assert c4u["judge_details"][1]["raw_spec_quote"] == "Must return 999."
+    assert c4u["judge_details"][1]["quote_verified"] is False
+    assert c4u["judge_details"][1]["drop_reason"] == "quote_failed_verification"
+
+    # Verify legacy record missing test_code/buggy_out errors clearly.
+    legacy_records = [
+        json.loads(line)
+        for line in (tasks_dir / "acme__legacy-3.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    legacy_c4u = next(r for r in legacy_records if r["condition"] == "C4_unit")
+    assert legacy_c4u["eval_status"] == "error"
+    assert "test_code/buggy_out" in legacy_c4u["error"]
