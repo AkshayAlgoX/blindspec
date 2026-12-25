@@ -1,0 +1,5 @@
+condition,mode,model,n_tasks,n_evaluated,f2p_rate,p2f_rate,avg_runtime_s,total_prompt_tokens,total_completion_tokens,avg_estimated_prompt_tokens,avg_token_cost_usd,total_token_cost_usd,schema_valid_rate,leak_check_pass_rate
+C1_code_aware,dry_run,dry-run,100,0,N/A,N/A,0.0011,0,0,2098.1,0.000000,0.000000,1.0000,1.0000
+C2_blind_unit,dry_run,dry-run,100,0,N/A,N/A,0.0012,0,0,1075.3,0.000000,0.000000,1.0000,1.0000
+C3_blind_unit_property,dry_run,dry-run,100,0,N/A,N/A,0.0012,0,0,1091.5,0.000000,0.000000,1.0000,1.0000
+C4_c3_spec_ambiguity_filter,dry_run,dry-run,100,0,N/A,N/A,0.0013,0,0,2280.5,0.000000,0.000000,1.0000,1.0000
