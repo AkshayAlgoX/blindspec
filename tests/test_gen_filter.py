@@ -770,3 +770,51 @@ def test_batched_judge_calls_llm_once_and_enforces_exact_quotes(tmp_path: Path) 
     confirmed = filter_confirmed_bugs(results)
     assert len(confirmed) == 1
     assert confirmed[0]["symbol"] == "divide"
+
+
+def test_parametrized_did_not_raise_includes_case_in_counterexample(tmp_path: Path) -> None:
+    """When pytest hides inputs (e.g. DID NOT RAISE), minimal_counterexample includes the parametrize case."""
+    (tmp_path / "disc.py").write_text(
+        "def apply_discount(price: float, percent: float) -> float:\n"
+        "    return price * (1.0 - percent / 100.0)\n",
+        encoding="utf-8",
+    )
+    contract = {
+        "file_path": "disc.py",
+        "language": "python",
+        "spec_text": "Must raise ValueError when percent is negative.",
+        "masked_source": "def apply_discount(price: float, percent: float) -> float:\n    ...\n",
+        "changed_symbols": ["apply_discount"],
+    }
+    test_code = (
+        "import pytest\n"
+        "from disc import apply_discount\n\n"
+        "@pytest.mark.parametrize('percent', [-0.01, -5.0])\n"
+        "def test_rejects_negative(percent):\n"
+        "    with pytest.raises(ValueError):\n"
+        "        apply_discount(100.0, percent)\n"
+    )
+    results = run_and_filter(
+        tmp_path,
+        contract,
+        test_code,
+        llm_fn=lambda _s, _u: json.dumps(
+            [
+                {
+                    "id": 0,
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": "Must raise ValueError when percent is negative.",
+                },
+                {
+                    "id": 1,
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": "Must raise ValueError when percent is negative.",
+                },
+            ]
+        ),
+        timeout=15.0,
+    )
+    assert len(results) == 2
+    ces = [r["minimal_counterexample"] for r in results]
+    assert any("percent=-0.01" in ce and "DID NOT RAISE" in ce for ce in ces)
+    assert any("percent=-5.0" in ce and "DID NOT RAISE" in ce for ce in ces)

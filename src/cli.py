@@ -272,31 +272,88 @@ def _format_blockquote(text: str) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in lines)
 
 
+_SHRUNK_MARKERS = ("Falsifying example:", "Failing test case:", "Counterexample:")
+
+
+def _normalize_spec_quote(text: str) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+def _counterexample_rank(bug: dict[str, Any]) -> tuple[int, int]:
+    """Rank counterexamples preferring Hypothesis/fast-check shrunk inputs, then shortest."""
+    ce = bug.get("minimal_counterexample")
+    ce_str = ce if isinstance(ce, str) else json.dumps(ce, ensure_ascii=False)
+    is_shrunk = 0 if any(marker in ce_str for marker in _SHRUNK_MARKERS) else 1
+    return (is_shrunk, len(ce_str.strip()))
+
+
+def deduplicate_confirmed_bugs(
+    findings: list[tuple[str, dict[str, Any]]],
+) -> list[tuple[str, dict[str, Any], int]]:
+    """Group CONFIRMED_BUG findings by (file_path, symbol, normalized spec_quote).
+
+    Returns (file_path, best_bug_dict, total_failing_test_cases), keeping the
+    shortest counterexample while preferring Hypothesis/fast-check shrunk inputs.
+    """
+    groups: dict[tuple[str, str, str], tuple[str, dict[str, Any], int]] = {}
+    order: list[tuple[str, str, str]] = []
+
+    for file_path, item in findings:
+        if item.get("verdict") != "CONFIRMED_BUG":
+            continue
+        norm_path = normalize_posix_path(file_path)
+        key = (
+            norm_path,
+            str(item.get("symbol", "")),
+            _normalize_spec_quote(str(item.get("spec_quote", ""))),
+        )
+        if key not in groups:
+            groups[key] = (norm_path, item, 1)
+            order.append(key)
+        else:
+            prev_path, prev_bug, count = groups[key]
+            best_bug = item if _counterexample_rank(item) < _counterexample_rank(prev_bug) else prev_bug
+            groups[key] = (prev_path, best_bug, count + 1)
+
+    return [groups[key] for key in order]
+
+
 def filter_confirmed_bugs(
     findings: list[tuple[str, dict[str, Any]]],
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Keep strictly CONFIRMED_BUG items."""
-    return [(path, item) for path, item in findings if item.get("verdict") == "CONFIRMED_BUG"]
+    """Keep strictly deduplicated CONFIRMED_BUG items."""
+    return [(path, item) for path, item, _ in deduplicate_confirmed_bugs(findings)]
 
 
-def render_markdown_report(confirmed_bugs: list[tuple[str, dict[str, Any]]]) -> str:
-    """Render one clean Markdown PR comment containing ONLY CONFIRMED_BUG items."""
+def render_markdown_report(
+    confirmed_bugs: list[tuple[str, dict[str, Any]]],
+    failure_counts: dict[tuple[str, str, str], int] | None = None,
+) -> str:
+    """Render one clean Markdown PR comment containing ONLY deduplicated CONFIRMED_BUG items."""
     lines = [REPORT_MARKER, "## BlindSpec Verification Report", ""]
-    if not confirmed_bugs:
+    deduped = deduplicate_confirmed_bugs(confirmed_bugs)
+    if not deduped:
         lines.append("No confirmed bugs found.")
         return "\n".join(lines) + "\n"
 
-    noun = "bug" if len(confirmed_bugs) == 1 else "bugs"
-    lines.append(f"Found **{len(confirmed_bugs)}** confirmed {noun}.")
+    noun = "bug" if len(deduped) == 1 else "bugs"
+    lines.append(f"Found **{len(deduped)}** confirmed {noun}.")
     lines.append("")
 
-    for idx, (file_path, bug) in enumerate(confirmed_bugs, start=1):
+    for idx, (file_path, bug, local_count) in enumerate(deduped, start=1):
         symbol = bug["symbol"]
+        key = (
+            normalize_posix_path(file_path),
+            str(symbol),
+            _normalize_spec_quote(str(bug.get("spec_quote", ""))),
+        )
+        total_count = failure_counts.get(key, local_count) if failure_counts else local_count
+        count_suffix = f" ({total_count} failing test cases)" if total_count > 1 else ""
         ce_text, ce_lang = _format_counterexample(bug["minimal_counterexample"])
         spec_quote = bug["spec_quote"].strip()
         test_code = bug["test_code"].strip()
 
-        lines.append(f"### {idx}. `CONFIRMED_BUG` — `{file_path}` :: `{symbol}`")
+        lines.append(f"### {idx}. `CONFIRMED_BUG` — `{file_path}` :: `{symbol}`{count_suffix}")
         lines.append("")
         lines.append("**Shrunk Counterexample:**")
         lines.append(_markdown_fence(ce_text, ce_lang))
@@ -700,8 +757,13 @@ def main(argv: list[str] | None = None) -> int:
             repo_path = Path(args.repo_path).resolve()
             changed_files, spec_text = load_local_diff(args.local_diff, repo_path, spec_override)
             findings = run_pipeline(changed_files, spec_text, workspace_path, mask_only=dry_run)
-            confirmed = filter_confirmed_bugs(findings)
-            report = render_markdown_report(confirmed)
+            deduped = deduplicate_confirmed_bugs(findings)
+            confirmed = [(p, b) for p, b, _ in deduped]
+            counts = {
+                (normalize_posix_path(p), str(b["symbol"]), _normalize_spec_quote(b["spec_quote"])): c
+                for p, b, c in deduped
+            }
+            report = render_markdown_report(confirmed, failure_counts=counts)
             sys.stdout.write(report)
         else:
             repository = (
@@ -737,8 +799,13 @@ def main(argv: list[str] | None = None) -> int:
             spec_text = build_spec_text(pr_title, pr_body, linked_issues)
             changed_files = client.fetch_pr_files(pr_number, head_sha)
             findings = run_pipeline(changed_files, spec_text, workspace_path)
-            confirmed = filter_confirmed_bugs(findings)
-            report = render_markdown_report(confirmed)
+            deduped = deduplicate_confirmed_bugs(findings)
+            confirmed = [(p, b) for p, b, _ in deduped]
+            counts = {
+                (normalize_posix_path(p), str(b["symbol"]), _normalize_spec_quote(b["spec_quote"])): c
+                for p, b, c in deduped
+            }
+            report = render_markdown_report(confirmed, failure_counts=counts)
 
             if dry_run:
                 sys.stdout.write(report)

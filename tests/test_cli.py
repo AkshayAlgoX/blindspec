@@ -569,6 +569,53 @@ class BlindSpecCLITests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, msg=f"target={target}: {proc.stderr}")
                 self.assertIn("No confirmed bugs found.", proc.stdout)
 
+    def test_deduplicates_confirmed_bugs_prefers_shrunk_and_shows_count(self) -> None:
+        quote = "Must raise ValueError when percent is negative."
+        findings = [
+            (
+                "pkg/discount.py",
+                {
+                    "symbol": "apply_discount",
+                    "test_code": "def test_a(): pass",
+                    "minimal_counterexample": "Case: test_a[-5.0]\nFailed: DID NOT RAISE ValueError",
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": quote,
+                },
+            ),
+            (
+                "pkg/discount.py",
+                {
+                    "symbol": "apply_discount",
+                    "test_code": "def test_b(): pass",
+                    "minimal_counterexample": (
+                        "Falsifying example: test_b(price=0.0, percent=-0.01)\n"
+                        "Failed: DID NOT RAISE ValueError"
+                    ),
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": "  must raise valueerror when percent is negative. ",
+                },
+            ),
+            (
+                "pkg/discount.py",
+                {
+                    "symbol": "apply_discount",
+                    "test_code": "def test_c(): pass",
+                    "minimal_counterexample": "Case: test_c[-1.0]\nFailed: DID NOT RAISE ValueError",
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": quote,
+                },
+            ),
+        ]
+        deduped = cli.filter_confirmed_bugs(findings)
+        self.assertEqual(len(deduped), 1)
+        self.assertIn("Falsifying example:", deduped[0][1]["minimal_counterexample"])
+
+        report = cli.render_markdown_report(findings)
+        self.assertIn("Found **1** confirmed bug.", report)
+        self.assertIn("(3 failing test cases)", report)
+        self.assertIn("Falsifying example: test_b(price=0.0, percent=-0.01)", report)
+        self.assertNotIn("test_c[-1.0]", report)
+
     def test_action_and_dockerfile_sanity(self) -> None:
         action_text = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
         dockerfile_text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")

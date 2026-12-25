@@ -329,12 +329,66 @@ def _is_repo_source_frame(line: str, repo_path: Path | None, test_file: str = ""
     return False
 
 
+def _extract_single_parametrize_arg(failing_test: str) -> str | None:
+    """Return the parameter name if the test has a single-arg @pytest.mark.parametrize."""
+    if not failing_test.strip():
+        return None
+    try:
+        tree = ast.parse(failing_test)
+    except SyntaxError:
+        return None
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            func = dec.func
+            if isinstance(func, ast.Attribute) and func.attr == "parametrize" and dec.args:
+                argnames = dec.args[0]
+                if isinstance(argnames, ast.Constant) and isinstance(argnames.value, str):
+                    names = [n.strip() for n in argnames.value.split(",") if n.strip()]
+                    if len(names) == 1:
+                        found.append(names[0])
+                elif isinstance(argnames, (ast.Tuple, ast.List)) and len(argnames.elts) == 1:
+                    elt = argnames.elts[0]
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                        found.append(elt.value.strip())
+    return found[0] if len(found) == 1 else None
+
+
+def _format_pytest_case_context(
+    test_name: str,
+    failing_test: str,
+    extracted_text: str,
+) -> str | None:
+    """Include pytest node/parametrize case when the traceback omits concrete inputs."""
+    leaf = test_name.split("::")[-1].strip() if test_name else ""
+    if not leaf:
+        return None
+    param_match = re.search(r"\[(.+)\]$", leaf)
+    if param_match:
+        param_val = param_match.group(1)
+        if param_val in extracted_text:
+            return None
+        single_arg = _extract_single_parametrize_arg(failing_test)
+        if single_arg and "=" not in param_val:
+            return f"Case: {leaf} ({single_arg}={param_val})"
+        return f"Case: {leaf}"
+    if "DID NOT RAISE" in extracted_text:
+        return f"Test case: {leaf}"
+    return None
+
+
 def extract_counterexample(
     failure_text: str,
     *,
     language: str = "python",
     repo_path: str | Path | None = None,
     message_hint: str = "",
+    test_name: str = "",
+    failing_test: str = "",
 ) -> str:
     """Extract a shrunk counterexample without leaking implementation source lines."""
     repo = Path(repo_path).resolve() if repo_path is not None else None
@@ -403,7 +457,12 @@ def extract_counterexample(
             parts.append(message_hint.strip())
 
         if parts:
-            return "\n".join(parts)
+            extracted = "\n".join(parts)
+            if hyp_block is None:
+                case_ctx = _format_pytest_case_context(test_name, failing_test, extracted)
+                if case_ctx:
+                    return f"{case_ctx}\n{extracted}"
+            return extracted
 
         safe_lines = [
             line.strip()
@@ -412,7 +471,9 @@ def extract_counterexample(
             and not line.lstrip().startswith(">")
             and not _is_repo_source_frame(line, repo)
         ]
-        return safe_lines[-1] if safe_lines else (message_hint.strip() or "test failed")
+        fallback = safe_lines[-1] if safe_lines else (message_hint.strip() or "test failed")
+        case_ctx = _format_pytest_case_context(test_name, failing_test, fallback)
+        return f"{case_ctx}\n{fallback}" if case_ctx else fallback
 
     # TypeScript / fast-check
     ts_parts: list[str] = []
@@ -430,7 +491,10 @@ def extract_counterexample(
             if not _is_repo_source_frame(stripped, repo):
                 ts_parts.append(stripped)
     if ts_parts:
-        return "\n".join(list(dict.fromkeys(ts_parts))[:6])
+        extracted = "\n".join(list(dict.fromkeys(ts_parts))[:6])
+        if ce_match is None and test_name and test_name not in extracted and "did not" in extracted.lower():
+            return f"Case: {test_name}\n{extracted}"
+        return extracted
     return message_hint.strip() or "test failed"
 
 
@@ -466,6 +530,8 @@ def _parse_pytest_junit(
             language="python",
             repo_path=repo_root,
             message_hint=message_hint,
+            test_name=name,
+            failing_test=failing_src,
         )
         symbol = infer_symbol(full_name, failing_src, changed_symbols)
         failures.append(
@@ -666,7 +732,11 @@ def _run_typescript_tests(
                             test_code, name, language="typescript"
                         )
                         ce = extract_counterexample(
-                            joined, language="typescript", repo_path=repo_root
+                            joined,
+                            language="typescript",
+                            repo_path=repo_root,
+                            test_name=name,
+                            failing_test=failing_src,
                         )
                         sym = infer_symbol(name, failing_src, changed_symbols)
                         failures.append(
