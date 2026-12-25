@@ -1,0 +1,35 @@
+name: 'BlindSpec'
+description: 'Verify pull requests against their specifications using blind property-based testing.'
+inputs:
+  github-token:
+    description: 'GitHub token with pull-requests:read and issues:write permissions.'
+    required: false
+    default: ${{ github.token }}
+  pr-number:
+    description: 'Pull request number override (defaults to the triggering pull_request event).'
+    required: false
+    default: ''
+  repository:
+    description: 'Repository in owner/repo format (defaults to GITHUB_REPOSITORY).'
+    required: false
+    default: ''
+  dry-run:
+    description: 'Print the Markdown report to logs instead of posting a PR comment.'
+    required: false
+    default: 'false'
+outputs:
+  confirmed-bugs:
+    description: 'Number of CONFIRMED_BUG findings reported.'
+  report-path:
+    description: 'Path to the rendered Markdown report file if --output was provided.'
+runs:
+  using: 'docker'
+  image: 'Dockerfile'
+  env:
+    GITHUB_TOKEN: ${{ inputs.github-token }}
+    INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+    INPUT_REPOSITORY: ${{ inputs.repository }}
+    INPUT_DRY_RUN: ${{ inputs.dry-run }}
+branding:
+  icon: 'shield'
+  color: 'blue'
