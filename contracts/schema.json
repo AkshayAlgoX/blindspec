@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blindspec.local/contracts/schema.json",
+  "title": "BlindSpec Data Contracts",
+  "description": "Shared JSON Schemas for communication between BlindSpec modules.",
+  "$defs": {
+    "MaskedContract": {
+      "type": "object",
+      "title": "MaskedContract",
+      "description": "Masked source code contract extracted from a git diff with all function/method bodies hidden.",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "Repository-relative POSIX path to the source file."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["python", "typescript"],
+          "description": "Programming language of the source file (TSX uses 'typescript')."
+        },
+        "spec_text": {
+          "type": "string",
+          "description": "Specification text describing expected behavior for the change."
+        },
+        "masked_source": {
+          "type": "string",
+          "description": "Source code with all function/method bodies replaced by '...' (Python) or '{ /* HIDDEN */ }' (TypeScript/TSX)."
+        },
+        "changed_symbols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names (or qualified names) of functions, methods, or classes touched by the diff."
+        }
+      },
+      "required": [
+        "file_path",
+        "language",
+        "spec_text",
+        "masked_source",
+        "changed_symbols"
+      ],
+      "additionalProperties": false
+    },
+    "VerifiedFailure": {
+      "type": "object",
+      "title": "VerifiedFailure",
+      "description": "A failure discovered by generated tests and classified against the specification.",
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "description": "Name (or qualified name) of the symbol under test."
+        },
+        "test_code": {
+          "type": "string",
+          "description": "Executable test source code reproducing the failure."
+        },
+        "minimal_counterexample": {
+          "type": ["string", "object", "array", "number", "boolean", "null"],
+          "description": "Shrunk minimal counterexample triggering the failure (typically a string repr or JSON value)."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR"],
+          "description": "Classification verdict for the failure relative to the specification."
+        },
+        "spec_quote": {
+          "type": "string",
+          "description": "Exact supporting quote from the specification text."
+        }
+      },
+      "required": [
+        "symbol",
+        "test_code",
+        "minimal_counterexample",
+        "verdict",
+        "spec_quote"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
