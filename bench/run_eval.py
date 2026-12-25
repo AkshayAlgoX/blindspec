@@ -1,0 +1,885 @@
+#!/usr/bin/env python3
+"""Evaluate four test-generation conditions on BlindSpec's Python & TypeScript slices.
+
+Conditions (all evaluated on the same --model):
+  - C1: Code-Aware (full buggy patch + spec)
+  - C2: Blind Unit (MaskedContract only; no implementation bodies)
+  - C3: Blind Unit + Property (MaskedContract + Hypothesis / fast-check)
+  - C4: C3 + Spec-Ambiguity Filter (paired ablation reusing C3 candidate tests,
+        emitting VerifiedFailure objects validated against contracts/schema.json
+        with verbatim spec_quote verification; only CONFIRMED_BUG is reported)
+
+Metrics logged per task in bench/logs/tasks/<instance_id>.jsonl and aggregated in
+bench/summary.csv:
+  - F2P (bug catch rate): fraction of evaluated tasks where at least one reported
+    test fails on the buggy commit (base_commit).
+  - P2F (false-positive rate): fraction of evaluated tasks where at least one
+    reported test falsely fails on the fixed commit (base_commit + gold patch).
+  - avg_runtime_s: mean wall-clock seconds per task-condition evaluation.
+  - token cost: prompt/completion token counts and USD cost using configured rates.
+
+In --dry-run mode, no LLM API calls or sandbox executions occur. The runner still
+loads real tasks, builds real tree-sitter MaskedContracts, validates every
+MaskedContract and VerifiedFailure against contracts/schema.json, audits prompts
+for leakage, estimates prompt token counts, syntax-checks stub tests, logs per-task
+JSONL, and writes bench/summary.csv with F2P/P2F explicitly marked N/A.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+# Allow running both as `python bench/run_eval.py` and as a module.
+BENCH_DIR = Path(__file__).resolve().parent
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+
+from masking import (  # noqa: E402
+    MaskResult,
+    audit_prompt_leakage,
+    build_masked_contracts,
+    check_generated_syntax,
+    extract_first_spec_quote,
+    load_schema,
+    reverse_unified_diff,
+    validate_masked_contract,
+    validate_verified_failure,
+    verify_spec_quote,
+)
+
+ALL_CONDITIONS = ("C1", "C2", "C3", "C4")
+CONDITION_LABELS = {
+    "C1": "C1_code_aware",
+    "C2": "C2_blind_unit",
+    "C3": "C3_blind_unit_property",
+    "C4": "C4_c3_spec_ambiguity_filter",
+}
+
+DEFAULT_PRICES_PER_1M: dict[str, tuple[float, float]] = {
+    "gpt-4o": (2.50, 10.00),
+    "gpt-4o-mini": (0.15, 0.60),
+    "claude-3-5-sonnet-20241022": (3.00, 15.00),
+    "claude-sonnet-4-20250514": (3.00, 15.00),
+}
+
+SUMMARY_COLUMNS = [
+    "condition",
+    "mode",
+    "model",
+    "n_tasks",
+    "n_evaluated",
+    "f2p_rate",
+    "p2f_rate",
+    "avg_runtime_s",
+    "total_prompt_tokens",
+    "total_completion_tokens",
+    "avg_estimated_prompt_tokens",
+    "avg_token_cost_usd",
+    "total_token_cost_usd",
+    "schema_valid_rate",
+    "leak_check_pass_rate",
+]
+
+CODE_FENCE_RE = re.compile(r"```(?:python|py|typescript|ts|tsx|json)?\s*\n(.*?)```", re.DOTALL)
+
+
+def estimate_tokens(text: str) -> int:
+    return math.ceil(len(text) / 4) if text else 0
+
+
+def compute_cost(
+    prompt_tokens: int,
+    completion_tokens: int,
+    input_price_per_1m: float,
+    output_price_per_1m: float,
+) -> float:
+    return (
+        (prompt_tokens / 1_000_000.0) * input_price_per_1m
+        + (completion_tokens / 1_000_000.0) * output_price_per_1m
+    )
+
+
+def load_tasks(
+    data_dir: Path, languages: list[str], limit: int | None
+) -> list[dict[str, Any]]:
+    by_lang: dict[str, list[dict[str, Any]]] = {}
+    file_map = {
+        "python": data_dir / "python_slice.jsonl",
+        "typescript": data_dir / "typescript_slice.jsonl",
+    }
+    for lang in languages:
+        path = file_map.get(lang)
+        if path is None or not path.exists():
+            raise FileNotFoundError(
+                f"Missing dataset slice for '{lang}': {path}. Run bench/download_data.py first."
+            )
+        rows = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        by_lang[lang] = rows
+
+    # Interleave across requested languages so small --limit exercises all selected languages.
+    interleaved: list[dict[str, Any]] = []
+    max_len = max((len(v) for v in by_lang.values()), default=0)
+    for idx in range(max_len):
+        for lang in languages:
+            if idx < len(by_lang[lang]):
+                interleaved.append(by_lang[lang][idx])
+
+    if limit is not None:
+        return interleaved[: max(0, limit)]
+    return interleaved
+
+
+def build_prompt_for_condition(
+    condition: str,
+    task: dict[str, Any],
+    mask_results: list[MaskResult],
+    c3_test_code: str = "",
+    c3_failure_summary: str = "",
+) -> tuple[str, str]:
+    """Return (system_prompt, user_prompt) for the given condition."""
+    language = task["language"]
+    contracts = [mr.contract for mr in mask_results]
+    spec_text = str(task.get("problem_statement") or "").strip()
+
+    if condition == "C1":
+        buggy_diff = reverse_unified_diff(str(task.get("patch") or ""))
+        system = (
+            "You are a software testing engineer. Write executable regression unit tests "
+            "that expose the bug described by the specification using the provided buggy diff."
+        )
+        framework = "pytest" if language == "python" else "vitest/jest"
+        user = (
+            f"Language: {language} ({framework})\n"
+            f"Task ID: {task['instance_id']}\n"
+            f"Repository: {task['repo']}\n\n"
+            f"## Specification\n{spec_text}\n\n"
+            f"## Buggy Unified Diff\n```diff\n{buggy_diff}\n```\n\n"
+            "Return ONLY a single runnable test file inside a fenced code block."
+        )
+        return system, user
+
+    if condition == "C2":
+        system = (
+            "You are a specification-based (blind) testing engineer. You do NOT have access "
+            "to implementation bodies. Using ONLY the MaskedContract JSON below, write "
+            "focused unit tests verifying the specification."
+        )
+        framework = "pytest" if language == "python" else "vitest/jest"
+        user = (
+            f"Language: {language} ({framework} unit tests ONLY; no property-based libraries)\n"
+            f"Task ID: {task['instance_id']}\n\n"
+            f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
+            "Return ONLY a single runnable test file inside a fenced code block."
+        )
+        return system, user
+
+    if condition == "C3":
+        pbt_lib = "Hypothesis (@given, strategies)" if language == "python" else "fast-check (fc.assert, fc.property)"
+        framework = "pytest" if language == "python" else "vitest/jest"
+        system = (
+            "You are a specification-based (blind) testing engineer. You do NOT have access "
+            "to implementation bodies. Using ONLY the MaskedContract JSON below, write BOTH "
+            f"unit tests AND property-based tests using {pbt_lib}."
+        )
+        user = (
+            f"Language: {language} ({framework} + {pbt_lib})\n"
+            f"Task ID: {task['instance_id']}\n\n"
+            f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
+            "Return ONLY a single runnable test file combining unit and property-based tests "
+            "inside a fenced code block."
+        )
+        return system, user
+
+    if condition == "C4":
+        system = (
+            "You are a Spec-Ambiguity Filter. Given ONLY a MaskedContract specification "
+            "and a failing candidate test with its counterexample, classify whether the failure "
+            "is a CONFIRMED_BUG, AMBIGUOUS_SPEC, or TEST_ERROR. Return strict JSON matching "
+            "the VerifiedFailure schema with an exact verbatim spec_quote from spec_text."
+        )
+        user = (
+            f"Task ID: {task['instance_id']}\n\n"
+            f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
+            f"## Candidate Test (from C3)\n```\n{c3_test_code}\n```\n\n"
+            f"## Candidate Failure / Counterexample\n{c3_failure_summary}\n\n"
+            "Respond with ONLY a JSON object having exact keys: "
+            "symbol, test_code, minimal_counterexample, verdict, spec_quote."
+        )
+        return system, user
+
+    raise ValueError(f"Unsupported condition: {condition}")
+
+
+def extract_code_block(text: str) -> str:
+    match = CODE_FENCE_RE.search(text or "")
+    return match.group(1).strip() if match else (text or "").strip()
+
+
+def call_llm(
+    provider: str,
+    api_base: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    timeout: int = 120,
+) -> tuple[str, int, int]:
+    """Call an OpenAI-compatible or Anthropic Messages endpoint using stdlib urllib."""
+    if provider == "openai":
+        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "OPENAI_API_KEY is not set. Set OPENAI_API_KEY or pass --dry-run."
+            )
+        url = api_base.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": model,
+            "temperature": 0.0,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+    elif provider == "anthropic":
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "ANTHROPIC_API_KEY is not set. Set ANTHROPIC_API_KEY or pass --dry-run."
+            )
+        url = api_base.rstrip("/") + "/messages"
+        payload = {
+            "model": model,
+            "max_tokens": 4096,
+            "temperature": 0.0,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        }
+    else:
+        raise ValueError(f"Unsupported provider: {provider}")
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"LLM API call failed ({url}): {exc}") from exc
+
+    if provider == "openai":
+        text = body["choices"][0]["message"]["content"]
+        usage = body.get("usage") or {}
+        return str(text), int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+
+    blocks = body.get("content") or []
+    text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    usage = body.get("usage") or {}
+    return str(text), int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
+
+
+def build_dry_run_stub_test(condition: str, task: dict[str, Any], symbol: str) -> str:
+    """Synthesize a syntax-valid placeholder test stub for --dry-run verification only."""
+    safe_sym = re.sub(r"[^A-Za-z0-9_]", "_", symbol) or "target"
+    if task["language"] == "python":
+        if condition in ("C3", "C4"):
+            return (
+                "from hypothesis import given, strategies as st\n\n"
+                f"def test_{safe_sym}_unit_stub():\n"
+                "    # Dry-run stub: no LLM call or repo execution performed.\n"
+                "    assert True\n\n"
+                "@given(st.text())\n"
+                f"def test_{safe_sym}_property_stub(value):\n"
+                "    assert isinstance(value, str)\n"
+            )
+        return (
+            f"def test_{safe_sym}_unit_stub():\n"
+            "    # Dry-run stub: no LLM call or repo execution performed.\n"
+            "    assert True\n"
+        )
+    if condition in ("C3", "C4"):
+        return (
+            'import fc from "fast-check";\n'
+            f'test("{safe_sym} unit stub", () => {{\n'
+            "  // Dry-run stub: no LLM call or repo execution performed.\n"
+            "  expect(true).toBe(true);\n"
+            "});\n"
+            f'test("{safe_sym} property stub", () => {{\n'
+            "  fc.assert(fc.property(fc.string(), (value) => typeof value === \"string\"));\n"
+            "});\n"
+        )
+    return (
+        f'test("{safe_sym} unit stub", () => {{\n'
+        "  // Dry-run stub: no LLM call or repo execution performed.\n"
+        "  expect(true).toBe(true);\n"
+        "});\n"
+    )
+
+
+def run_sandbox_check(
+    sandbox_cmd: str,
+    task: dict[str, Any],
+    test_code: str,
+    side: str,
+) -> tuple[bool, str]:
+    """Execute generated test code against buggy or fixed commit via user-provided --sandbox-cmd.
+
+    Contract for --sandbox-cmd:
+      Receives format placeholders {task_json}, {test_file}, {side}, {language}.
+      Must exit 0 when the generated test PASSES, non-zero when it FAILS.
+    """
+    ext = ".py" if task["language"] == "python" else ".test.ts"
+    with tempfile.TemporaryDirectory(prefix="blindspec_eval_") as tmp:
+        tmp_path = Path(tmp)
+        task_json = tmp_path / "task.json"
+        test_file = tmp_path / f"generated{ext}"
+        task_json.write_text(json.dumps(task), encoding="utf-8")
+        test_file.write_text(test_code, encoding="utf-8")
+        cmd = sandbox_cmd.format(
+            task_json=str(task_json),
+            test_file=str(test_file),
+            side=side,
+            language=task["language"],
+        )
+        proc = subprocess.run(
+            cmd,
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return proc.returncode == 0, output[:4000]
+
+
+def load_completed_keys(log_dir: Path) -> set[tuple[str, str]]:
+    completed: set[tuple[str, str]] = set()
+    tasks_dir = log_dir / "tasks"
+    if not tasks_dir.exists():
+        return completed
+    for path in tasks_dir.glob("*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("eval_status") in ("ok", "dry_run"):
+                completed.add((str(rec.get("instance_id")), str(rec.get("condition"))))
+    return completed
+
+
+def append_task_log(log_dir: Path, instance_id: str, record: dict[str, Any]) -> Path:
+    tasks_dir = log_dir / "tasks"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", instance_id)
+    path = tasks_dir / f"{safe_id}.jsonl"
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return path
+
+
+def collect_latest_records(log_dir: Path, task_ids: set[str], conditions: list[str]) -> list[dict[str, Any]]:
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    tasks_dir = log_dir / "tasks"
+    if not tasks_dir.exists():
+        return []
+    cond_set = set(conditions)
+    for path in sorted(tasks_dir.glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            key = (str(rec.get("instance_id")), str(rec.get("condition")))
+            if key[0] in task_ids and key[1] in cond_set:
+                latest[key] = rec
+    return list(latest.values())
+
+
+def write_summary_csv(
+    summary_path: Path,
+    records: list[dict[str, Any]],
+    conditions: list[str],
+    mode: str,
+    model: str,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for cond in conditions:
+        group = [r for r in records if r.get("condition") == cond]
+        if not group:
+            continue
+        evaluated = [r for r in group if r.get("eval_status") == "ok"]
+        n_tasks = len(group)
+        n_eval = len(evaluated)
+        if n_eval > 0:
+            f2p_vals = [1.0 if r.get("f2p_catch") else 0.0 for r in evaluated if r.get("f2p_catch") is not None]
+            p2f_vals = [
+                1.0 if r.get("p2f_false_positive") else 0.0
+                for r in evaluated
+                if r.get("p2f_false_positive") is not None
+            ]
+            f2p_rate = f"{sum(f2p_vals) / len(f2p_vals):.4f}" if f2p_vals else "N/A"
+            p2f_rate = f"{sum(p2f_vals) / len(p2f_vals):.4f}" if p2f_vals else "N/A"
+        else:
+            f2p_rate = "N/A"
+            p2f_rate = "N/A"
+
+        avg_runtime = sum(float(r.get("runtime_s", 0.0)) for r in group) / n_tasks
+        total_pt = sum(int(r.get("prompt_tokens", 0)) for r in group)
+        total_ct = sum(int(r.get("completion_tokens", 0)) for r in group)
+        avg_est_pt = sum(int(r.get("estimated_prompt_tokens", 0)) for r in group) / n_tasks
+        total_cost = sum(float(r.get("token_cost_usd", 0.0)) for r in group)
+        avg_cost = total_cost / n_tasks
+        schema_valid = sum(1 for r in group if r.get("schema_valid")) / n_tasks
+        leak_pass = sum(1 for r in group if r.get("leak_check_passed")) / n_tasks
+
+        rows.append(
+            {
+                "condition": CONDITION_LABELS[cond],
+                "mode": mode,
+                "model": model,
+                "n_tasks": n_tasks,
+                "n_evaluated": n_eval,
+                "f2p_rate": f2p_rate,
+                "p2f_rate": p2f_rate,
+                "avg_runtime_s": f"{avg_runtime:.4f}",
+                "total_prompt_tokens": total_pt,
+                "total_completion_tokens": total_ct,
+                "avg_estimated_prompt_tokens": f"{avg_est_pt:.1f}",
+                "avg_token_cost_usd": f"{avg_cost:.6f}",
+                "total_token_cost_usd": f"{total_cost:.6f}",
+                "schema_valid_rate": f"{schema_valid:.4f}",
+                "leak_check_pass_rate": f"{leak_pass:.4f}",
+            }
+        )
+
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    with summary_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=SUMMARY_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    repo_root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(
+        description="Run BlindSpec 4-condition benchmark evaluation (C1-C4)."
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Evaluate only the first N interleaved tasks across selected languages.",
+    )
+    parser.add_argument(
+        "--languages",
+        type=str,
+        default="python,typescript",
+        help="Comma-separated languages to evaluate (default: python,typescript).",
+    )
+    parser.add_argument(
+        "--conditions",
+        type=str,
+        default="C1,C2,C3,C4",
+        help="Comma-separated conditions to evaluate (default: C1,C2,C3,C4).",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Model ID shared across all 4 conditions (default: 'dry-run' in --dry-run else 'gpt-4o-mini').",
+    )
+    parser.add_argument(
+        "--provider",
+        choices=("openai", "anthropic"),
+        default="openai",
+        help="LLM API provider (default: openai).",
+    )
+    parser.add_argument(
+        "--api-base",
+        type=str,
+        default=None,
+        help="Base URL for LLM API (default: provider standard endpoint or OPENAI_BASE_URL).",
+    )
+    parser.add_argument(
+        "--input-price-per-1m",
+        type=float,
+        default=None,
+        help="USD per 1M prompt tokens (overrides default table).",
+    )
+    parser.add_argument(
+        "--output-price-per-1m",
+        type=float,
+        default=None,
+        help="USD per 1M completion tokens (overrides default table).",
+    )
+    parser.add_argument(
+        "--sandbox-cmd",
+        type=str,
+        default=None,
+        help=(
+            "Command template executing generated test code against buggy/fixed repo checkouts. "
+            "Placeholders: {task_json}, {test_file}, {side}, {language}. Exit 0=PASS, non-zero=FAIL."
+        ),
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=BENCH_DIR / "data",
+        help="Directory containing python_slice.jsonl and typescript_slice.jsonl.",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=BENCH_DIR / "logs",
+        help="Directory for per-task JSONL logs.",
+    )
+    parser.add_argument(
+        "--summary-csv",
+        type=Path,
+        default=BENCH_DIR / "summary.csv",
+        help="Output CSV summary path.",
+    )
+    parser.add_argument(
+        "--schema-path",
+        type=Path,
+        default=repo_root / "contracts" / "schema.json",
+        help="Path to contracts/schema.json.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Run full masking, schema validation, prompt construction, leakage audit, and "
+            "syntax checks without calling any LLM API or sandbox (F2P/P2F logged as N/A)."
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip (instance_id, condition) pairs already logged in --log-dir.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    languages = [x.strip().lower() for x in args.languages.split(",") if x.strip()]
+    conditions = [x.strip().upper() for x in args.conditions.split(",") if x.strip()]
+    for cond in conditions:
+        if cond not in ALL_CONDITIONS:
+            print(f"Error: invalid condition '{cond}'. Choose from {ALL_CONDITIONS}.", file=sys.stderr)
+            return 2
+
+    if "C4" in conditions and "C3" not in conditions:
+        print(
+            "Error: C4 is a paired ablation over C3; include C3 in --conditions.",
+            file=sys.stderr,
+        )
+        return 2
+
+    mode = "dry_run" if args.dry_run else "live"
+    model = args.model or ("dry-run" if args.dry_run else "gpt-4o-mini")
+    if args.provider == "openai":
+        api_base = args.api_base or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    else:
+        api_base = args.api_base or os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1")
+
+    default_in, default_out = DEFAULT_PRICES_PER_1M.get(model, (0.0, 0.0))
+    in_price = 0.0 if args.dry_run else (args.input_price_per_1m if args.input_price_per_1m is not None else default_in)
+    out_price = 0.0 if args.dry_run else (args.output_price_per_1m if args.output_price_per_1m is not None else default_out)
+
+    if not args.dry_run:
+        key_var = "OPENAI_API_KEY" if args.provider == "openai" else "ANTHROPIC_API_KEY"
+        if not os.environ.get(key_var, "").strip():
+            print(
+                f"Error: live mode requires {key_var} to be set (or pass --dry-run).",
+                file=sys.stderr,
+            )
+            return 2
+        if not args.sandbox_cmd:
+            print(
+                "Error: live mode requires --sandbox-cmd to measure real F2P/P2F (or pass --dry-run).",
+                file=sys.stderr,
+            )
+            return 2
+
+    schema = load_schema(args.schema_path)
+    tasks = load_tasks(args.data_dir, languages=languages, limit=args.limit)
+    if not tasks:
+        print("Error: no tasks loaded.", file=sys.stderr)
+        return 1
+
+    # Fresh dry-run overwrites stale task logs for selected tasks only if not resuming.
+    completed = load_completed_keys(args.log_dir) if args.resume else set()
+    if not args.resume:
+        tasks_dir = args.log_dir / "tasks"
+        if tasks_dir.exists():
+            for task in tasks:
+                safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", task["instance_id"])
+                p = tasks_dir / f"{safe_id}.jsonl"
+                if p.exists():
+                    p.unlink()
+
+    print(
+        f"Running BlindSpec eval: mode={mode}, model={model}, tasks={len(tasks)}, "
+        f"languages={languages}, conditions={conditions}"
+    )
+
+    for task in tasks:
+        iid = task["instance_id"]
+        lang = task["language"]
+        spec_text = str(task.get("problem_statement") or "")
+        t_mask0 = time.perf_counter()
+        mask_results = build_masked_contracts(task, schema)
+        mask_time_s = time.perf_counter() - t_mask0
+        contracts = [mr.contract for mr in mask_results]
+        primary_symbol = contracts[0]["changed_symbols"][0] if contracts[0]["changed_symbols"] else "target"
+        mask_modes = sorted({mr.mask_mode for mr in mask_results})
+
+        all_contracts_valid = all(
+            len(validate_masked_contract(c, schema)) == 0 for c in contracts
+        )
+        is_tsx = any(c["file_path"].endswith(".tsx") for c in contracts)
+
+        # Store C3 artifacts for paired C4 ablation.
+        c3_state: dict[str, Any] = {}
+
+        for cond in conditions:
+            if args.resume and (iid, cond) in completed:
+                continue
+
+            t0 = time.perf_counter()
+            is_blind = cond in ("C2", "C3", "C4")
+            sys_prompt, user_prompt = build_prompt_for_condition(
+                cond,
+                task,
+                mask_results,
+                c3_test_code=c3_state.get("test_code", ""),
+                c3_failure_summary=c3_state.get("failure_summary", ""),
+            )
+            full_prompt = sys_prompt + "\n\n" + user_prompt
+            est_prompt_tokens = estimate_tokens(full_prompt)
+            leak_ok, leak_findings = audit_prompt_leakage(
+                full_prompt, task, contracts, is_blind=is_blind
+            )
+
+            schema_errors: list[str] = []
+            if not all_contracts_valid:
+                schema_errors.append("MaskedContract validation failed")
+
+            verdict: str | None = None
+            quote_verified: bool | None = None
+            test_syntax_ok = False
+            prompt_tokens = 0
+            completion_tokens = 0
+            filter_prompt_tokens = 0
+            filter_completion_tokens = 0
+            f2p_catch: bool | None = None
+            p2f_fp: bool | None = None
+            eval_status = "dry_run" if args.dry_run else "ok"
+            error_msg = ""
+            test_code = ""
+            verified_failure_obj: dict[str, Any] | None = None
+
+            if args.dry_run:
+                if cond in ("C1", "C2", "C3"):
+                    test_code = build_dry_run_stub_test(cond, task, primary_symbol)
+                    test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
+                    if cond == "C3":
+                        c3_state = {
+                            "test_code": test_code,
+                            "failure_summary": "DRY_RUN_NO_EXECUTION",
+                            "est_prompt_tokens": est_prompt_tokens,
+                        }
+                else:  # C4 paired dry-run check of VerifiedFailure schema + quote check
+                    test_code = c3_state.get("test_code", "")
+                    test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
+                    est_prompt_tokens += int(c3_state.get("est_prompt_tokens", 0))
+                    quote = extract_first_spec_quote(spec_text)
+                    quote_verified = verify_spec_quote(quote, spec_text)
+                    verified_failure_obj = {
+                        "symbol": primary_symbol,
+                        "test_code": test_code,
+                        "minimal_counterexample": "DRY_RUN_PLACEHOLDER",
+                        "verdict": "CONFIRMED_BUG" if quote_verified else "AMBIGUOUS_SPEC",
+                        "spec_quote": quote,
+                    }
+                    vf_errors = validate_verified_failure(verified_failure_obj, schema)
+                    schema_errors.extend(vf_errors)
+                    verdict = verified_failure_obj["verdict"]
+            else:
+                try:
+                    if cond in ("C1", "C2", "C3"):
+                        raw_resp, prompt_tokens, completion_tokens = call_llm(
+                            args.provider, api_base, model, sys_prompt, user_prompt
+                        )
+                        test_code = extract_code_block(raw_resp)
+                        test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
+                        buggy_pass, buggy_out = run_sandbox_check(
+                            args.sandbox_cmd, task, test_code, side="buggy"
+                        )
+                        fixed_pass, fixed_out = run_sandbox_check(
+                            args.sandbox_cmd, task, test_code, side="fixed"
+                        )
+                        f2p_catch = not buggy_pass
+                        p2f_fp = not fixed_pass
+                        if cond == "C3":
+                            c3_state = {
+                                "test_code": test_code,
+                                "buggy_pass": buggy_pass,
+                                "fixed_pass": fixed_pass,
+                                "failure_summary": (
+                                    buggy_out if not buggy_pass else (fixed_out if not fixed_pass else "ALL_PASSED")
+                                ),
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": completion_tokens,
+                                "est_prompt_tokens": est_prompt_tokens,
+                            }
+                    else:  # C4: C3 + Spec-Ambiguity Filter
+                        test_code = c3_state.get("test_code", "")
+                        test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
+                        c3_buggy_pass = bool(c3_state.get("buggy_pass", True))
+                        c3_fixed_pass = bool(c3_state.get("fixed_pass", True))
+                        prompt_tokens = int(c3_state.get("prompt_tokens", 0))
+                        completion_tokens = int(c3_state.get("completion_tokens", 0))
+                        est_prompt_tokens += int(c3_state.get("est_prompt_tokens", 0))
+
+                        if c3_buggy_pass and c3_fixed_pass:
+                            # No failure to filter.
+                            f2p_catch = False
+                            p2f_fp = False
+                            verdict = None
+                        else:
+                            raw_resp, filter_prompt_tokens, filter_completion_tokens = call_llm(
+                                args.provider, api_base, model, sys_prompt, user_prompt
+                            )
+                            prompt_tokens += filter_prompt_tokens
+                            completion_tokens += filter_completion_tokens
+                            parsed_text = extract_code_block(raw_resp)
+                            verified_failure_obj = json.loads(parsed_text)
+                            vf_errors = validate_verified_failure(verified_failure_obj, schema)
+                            schema_errors.extend(vf_errors)
+                            quote_verified = verify_spec_quote(
+                                str(verified_failure_obj.get("spec_quote", "")), spec_text
+                            )
+                            raw_verdict = str(verified_failure_obj.get("verdict", "AMBIGUOUS_SPEC"))
+                            if raw_verdict == "CONFIRMED_BUG" and not quote_verified:
+                                raw_verdict = "AMBIGUOUS_SPEC"
+                            verdict = raw_verdict
+                            reported = verdict == "CONFIRMED_BUG"
+                            f2p_catch = reported and (not c3_buggy_pass)
+                            p2f_fp = reported and (not c3_fixed_pass)
+                except Exception as exc:
+                    eval_status = "error"
+                    error_msg = str(exc)
+
+            runtime_s = mask_time_s + (time.perf_counter() - t0)
+            token_cost = compute_cost(prompt_tokens, completion_tokens, in_price, out_price)
+            filter_cost = compute_cost(
+                filter_prompt_tokens, filter_completion_tokens, in_price, out_price
+            )
+
+            log_record = {
+                "instance_id": iid,
+                "repo": task["repo"],
+                "language": lang,
+                "condition": cond,
+                "condition_label": CONDITION_LABELS[cond],
+                "mode": mode,
+                "model": model,
+                "eval_status": eval_status,
+                "error": error_msg,
+                "is_blind": is_blind,
+                "mask_modes": mask_modes,
+                "n_contracts": len(contracts),
+                "changed_symbols": [s for c in contracts for s in c["changed_symbols"]],
+                "schema_valid": len(schema_errors) == 0,
+                "schema_errors": schema_errors,
+                "leak_check_passed": leak_ok,
+                "leak_findings": leak_findings,
+                "test_syntax_ok": test_syntax_ok,
+                "f2p_catch": f2p_catch,
+                "p2f_false_positive": p2f_fp,
+                "verdict": verdict,
+                "quote_verified": quote_verified,
+                "runtime_s": round(runtime_s, 6),
+                "estimated_prompt_tokens": est_prompt_tokens,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "filter_prompt_tokens": filter_prompt_tokens,
+                "filter_completion_tokens": filter_completion_tokens,
+                "token_cost_usd": round(token_cost, 8),
+                "filter_token_cost_usd": round(filter_cost, 8),
+            }
+            append_task_log(args.log_dir, iid, log_record)
+
+    task_ids = {t["instance_id"] for t in tasks}
+    all_records = collect_latest_records(args.log_dir, task_ids, conditions)
+    rows = write_summary_csv(
+        args.summary_csv, all_records, conditions, mode=mode, model=model
+    )
+
+    print(f"\nSummary written to {args.summary_csv}:")
+    for row in rows:
+        print(
+            f"  {row['condition']}: n={row['n_tasks']} eval={row['n_evaluated']} "
+            f"F2P={row['f2p_rate']} P2F={row['p2f_rate']} "
+            f"avg_rt={row['avg_runtime_s']}s est_pt={row['avg_estimated_prompt_tokens']} "
+            f"cost=${row['total_token_cost_usd']} "
+            f"schema={row['schema_valid_rate']} leak_ok={row['leak_check_pass_rate']}"
+        )
+
+    bad_schema = [r for r in all_records if not r.get("schema_valid")]
+    bad_leak = [r for r in all_records if not r.get("leak_check_passed")]
+    bad_syntax = [r for r in all_records if r.get("eval_status") != "error" and not r.get("test_syntax_ok")]
+    if bad_schema or bad_leak or bad_syntax:
+        print(
+            f"\nChecks failed: schema_invalid={len(bad_schema)}, "
+            f"leak_failures={len(bad_leak)}, syntax_failures={len(bad_syntax)}",
+            file=sys.stderr,
+        )
+        for r in bad_leak[:5]:
+            print(f"  LEAK {r['instance_id']} {r['condition']}: {r['leak_findings']}", file=sys.stderr)
+        for r in bad_schema[:5]:
+            print(f"  SCHEMA {r['instance_id']} {r['condition']}: {r['schema_errors']}", file=sys.stderr)
+        for r in bad_syntax[:5]:
+            print(f"  SYNTAX {r['instance_id']} {r['condition']}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
