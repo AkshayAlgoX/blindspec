@@ -3,24 +3,19 @@
 
 Pulls specification text (PR title, body, linked issues) and changed
 ``.py``/``.ts``/``.tsx`` files from either the GitHub API or a local git diff,
-runs ``src.masker`` -> ``src.generator`` -> ``src.filter`` (with graceful
-stubs until those branches merge), and outputs a single Markdown report showing
-only ``CONFIRMED_BUG`` findings.
+runs ``src.masker`` -> ``src.generator`` -> ``src.filter``, and outputs a single
+Markdown report showing only ``CONFIRMED_BUG`` findings.
 
 Exit codes:
     0 - No ``CONFIRMED_BUG`` findings.
     1 - At least one ``CONFIRMED_BUG`` finding exists.
-    2 - Configuration, I/O, Git, GitHub API, or schema validation error.
+    2 - Configuration, I/O, Git, GitHub API, LLM, or schema validation error.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
 import base64
-import dataclasses
-import importlib
-import inspect
 import json
 import os
 import re
@@ -37,24 +32,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src import filter as bs_filter  # noqa: E402
+from src import generator as bs_generator  # noqa: E402
+from src import masker as bs_masker  # noqa: E402
+
 SUPPORTED_EXTENSIONS = {".py", ".ts", ".tsx"}
 REPORT_MARKER = "<!-- blindspec-report -->"
-VALID_LANGUAGES = {"python", "typescript"}
-VALID_VERDICTS = {"CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR"}
-MASKED_CONTRACT_KEYS = {
-    "file_path",
-    "language",
-    "spec_text",
-    "masked_source",
-    "changed_symbols",
-}
-VERIFIED_FAILURE_KEYS = {
-    "symbol",
-    "test_code",
-    "minimal_counterexample",
-    "verdict",
-    "spec_quote",
-}
 MAX_LINKED_ISSUES = 20
 
 # Match GitHub issue references (closing keywords, common ref keywords, or URLs).
@@ -65,16 +48,6 @@ _ISSUE_REF_PATTERN = re.compile(
     r"https?://github\.com/(?P<url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<url_num>\d+))"
 )
 _DIFF_HEADER_PATTERN = re.compile(r"^diff --git a/(.+?) b/(.+)$")
-_HUNK_HEADER_PATTERN = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(?: (.*))?$")
-_PY_DEF_PATTERN = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)")
-_TS_DECL_PATTERN = re.compile(
-    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-    r"(?:function\*?|class|const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
-)
-_TS_METHOD_PATTERN = re.compile(
-    r"^\s*(?:(?:public|private|protected|static|async|override|readonly)\s+)*"
-    r"([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>{;]+>)?\s*\([^)]*\)\s*(?::[^{;]+)?\{"
-)
 
 
 class BlindSpecError(RuntimeError):
@@ -104,378 +77,91 @@ def language_for_path(file_path: str) -> str | None:
     return None
 
 
-def _to_plain_dict(obj: Any, label: str) -> dict[str, Any]:
-    if isinstance(obj, dict):
-        return obj
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
-    model_dump = getattr(obj, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, dict):
-            return dumped
-    raise BlindSpecError(f"{label} must be a dict matching contracts/schema.json, got {type(obj).__name__}.")
-
-
-def _is_json_value(value: Any) -> bool:
-    if value is None or isinstance(value, (str, bool, int, float)):
-        return True
-    if isinstance(value, list):
-        return all(_is_json_value(item) for item in value)
-    if isinstance(value, dict):
-        return all(isinstance(k, str) and _is_json_value(v) for k, v in value.items())
-    return False
-
-
 def validate_masked_contract(obj: Any) -> dict[str, Any]:
     """Validate a MaskedContract object against contracts/schema.json."""
-    contract = _to_plain_dict(obj, "MaskedContract")
-    keys = set(contract.keys())
-    if keys != MASKED_CONTRACT_KEYS:
-        missing = sorted(MASKED_CONTRACT_KEYS - keys)
-        extra = sorted(keys - MASKED_CONTRACT_KEYS)
-        raise BlindSpecError(f"Invalid MaskedContract keys (missing={missing}, extra={extra}).")
-    for str_field in ("file_path", "spec_text", "masked_source"):
-        if not isinstance(contract[str_field], str):
-            raise BlindSpecError(f"MaskedContract.{str_field} must be a string.")
-    if contract["language"] not in VALID_LANGUAGES:
-        raise BlindSpecError(f"MaskedContract.language must be one of {sorted(VALID_LANGUAGES)}.")
-    symbols = contract["changed_symbols"]
-    if not isinstance(symbols, list) or not all(isinstance(s, str) for s in symbols):
-        raise BlindSpecError("MaskedContract.changed_symbols must be a list of strings.")
-    return contract
+    try:
+        return bs_generator.validate_masked_contract(obj)
+    except bs_generator.ContractValidationError as exc:
+        raise BlindSpecError(str(exc)) from exc
 
 
 def validate_verified_failure(obj: Any) -> dict[str, Any]:
     """Validate a VerifiedFailure object against contracts/schema.json."""
-    failure = _to_plain_dict(obj, "VerifiedFailure")
-    keys = set(failure.keys())
-    if keys != VERIFIED_FAILURE_KEYS:
-        missing = sorted(VERIFIED_FAILURE_KEYS - keys)
-        extra = sorted(keys - VERIFIED_FAILURE_KEYS)
-        raise BlindSpecError(f"Invalid VerifiedFailure keys (missing={missing}, extra={extra}).")
-    for str_field in ("symbol", "test_code", "spec_quote"):
-        if not isinstance(failure[str_field], str):
-            raise BlindSpecError(f"VerifiedFailure.{str_field} must be a string.")
-    if failure["verdict"] not in VALID_VERDICTS:
-        raise BlindSpecError(f"VerifiedFailure.verdict must be one of {sorted(VALID_VERDICTS)}.")
-    if not _is_json_value(failure["minimal_counterexample"]):
-        raise BlindSpecError("VerifiedFailure.minimal_counterexample must be JSON-serializable.")
-    return failure
+    try:
+        return bs_generator.validate_verified_failure(obj)
+    except bs_generator.ContractValidationError as exc:
+        raise BlindSpecError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
-# Diff parsing & built-in graceful stubs
+# Real pipeline: src.masker -> src.generator -> src.filter
 # ---------------------------------------------------------------------------
-
-
-def extract_changed_symbols(source: str, patch: str, language: str) -> list[str]:
-    """Best-effort extraction of functions/methods/classes touched by a diff."""
-    symbols: list[str] = []
-    seen: set[str] = set()
-
-    def add(name: str) -> None:
-        if name and name not in seen and name not in {"if", "for", "while", "switch", "catch", "return"}:
-            seen.add(name)
-            symbols.append(name)
-
-    touched_lines: list[int] = []
-    if patch:
-        current_line = 0
-        for raw_line in patch.splitlines():
-            hunk = _HUNK_HEADER_PATTERN.match(raw_line)
-            if hunk:
-                current_line = int(hunk.group(1))
-                context = (hunk.group(3) or "").strip()
-                pat = _PY_DEF_PATTERN if language == "python" else _TS_DECL_PATTERN
-                m = pat.match(context)
-                if m:
-                    add(m.group(1))
-                continue
-            if raw_line.startswith("+") and not raw_line.startswith("+++"):
-                touched_lines.append(current_line)
-                content = raw_line[1:]
-                pat = _PY_DEF_PATTERN if language == "python" else _TS_DECL_PATTERN
-                m = pat.match(content)
-                if m:
-                    add(m.group(1))
-                current_line += 1
-            elif raw_line.startswith("-") and not raw_line.startswith("---"):
-                touched_lines.append(max(1, current_line))
-                content = raw_line[1:]
-                pat = _PY_DEF_PATTERN if language == "python" else _TS_DECL_PATTERN
-                m = pat.match(content)
-                if m:
-                    add(m.group(1))
-            elif not raw_line.startswith("\\"):
-                current_line += 1
-
-    if language == "python" and source:
-        try:
-            tree = ast.parse(source)
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    end_lineno = getattr(node, "end_lineno", node.lineno) or node.lineno
-                    if not touched_lines or any(node.lineno <= ln <= end_lineno for ln in touched_lines):
-                        if not isinstance(node, ast.ClassDef):
-                            add(node.name)
-            if not symbols:
-                for node in tree.body:
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        add(node.name)
-        except SyntaxError:
-            pass
-    elif language == "typescript" and source and not symbols:
-        for line in source.splitlines():
-            m = _TS_DECL_PATTERN.match(line) or _TS_METHOD_PATTERN.match(line)
-            if m:
-                add(m.group(1))
-
-    return symbols
-
-
-def _mask_python_source(source: str) -> str:
-    """Replace Python function/method bodies with '...' using the stdlib AST."""
-    if not source.strip():
-        return source
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return source
-
-    class _BodyMasker(ast.NodeTransformer):
-        def _mask_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
-            node.body = [ast.Expr(value=ast.Constant(value=...))]
-            return node
-
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-            return self._mask_fn(node)
-
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
-            return self._mask_fn(node)
-
-    masked_tree = _BodyMasker().visit(tree)
-    ast.fix_missing_locations(masked_tree)
-    return ast.unparse(masked_tree)
-
-
-def _mask_typescript_source(source: str) -> str:
-    """Best-effort stub masking replacing function/method bodies with '{ /* HIDDEN */ }'."""
-    out: list[str] = []
-    i = 0
-    n = len(source)
-    header_hint = re.compile(
-        r"(?:\bfunction\b|=>|\b(?:public|private|protected|static|async|override)\b|\)\s*(?::[^{;]+)?$)"
-    )
-
-    while i < n:
-        ch = source[i]
-        if ch == "{":
-            # Look back at the current header line to avoid masking class/object/type blocks.
-            prefix = "".join(out[-160:])
-            line_start = prefix.rfind("\n") + 1
-            tail = prefix[line_start:].strip()
-            is_class_or_type = bool(
-                re.search(r"\b(?:class|interface|enum|namespace|type|import|export\s+type)\b", tail)
-                and "=>" not in tail
-            )
-            if not is_class_or_type and header_hint.search(tail):
-                depth = 1
-                j = i + 1
-                in_str: str | None = None
-                while j < n and depth > 0:
-                    c = source[j]
-                    if in_str:
-                        if c == "\\":
-                            j += 2
-                            continue
-                        if c == in_str:
-                            in_str = None
-                    elif c in {"'", '"', "`"}:
-                        in_str = c
-                    elif c == "/" and j + 1 < n and source[j + 1] == "/":
-                        nl = source.find("\n", j)
-                        j = n if nl == -1 else nl + 1
-                        continue
-                    elif c == "/" and j + 1 < n and source[j + 1] == "*":
-                        end = source.find("*/", j + 2)
-                        j = n if end == -1 else end + 2
-                        continue
-                    elif c == "{":
-                        depth += 1
-                    elif c == "}":
-                        depth -= 1
-                    j += 1
-                if depth == 0:
-                    out.append("{ /* HIDDEN */ }")
-                    i = j
-                    continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _stub_mask_file(
-    file_path: str,
-    source: str,
-    patch: str,
-    spec_text: str,
-    language: str,
-) -> list[dict[str, Any]]:
-    masked_source = _mask_python_source(source) if language == "python" else _mask_typescript_source(source)
-    return [
-        validate_masked_contract(
-            {
-                "file_path": file_path,
-                "language": language,
-                "spec_text": spec_text,
-                "masked_source": masked_source,
-                "changed_symbols": extract_changed_symbols(source, patch, language),
-            }
-        )
-    ]
-
-
-def _stub_generate_tests(contract: dict[str, Any]) -> list[Any]:
-    return []
-
-
-def _stub_filter_failures(contract: dict[str, Any], generated_tests: list[Any]) -> list[dict[str, Any]]:
-    return []
-
-
-def _load_optional_module(module_name: str) -> Any | None:
-    """Import ``module_name``, returning None only if that module itself is missing."""
-    try:
-        return importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        if exc.name in {module_name, module_name.split(".")[-1]}:
-            print(
-                f"[blindspec] Module '{module_name}' not found; using stub fallback.",
-                file=sys.stderr,
-            )
-            return None
-        raise
-
-
-def _find_callable(module: Any, names: tuple[str, ...]) -> Any:
-    for name in names:
-        fn = getattr(module, name, None)
-        if callable(fn):
-            return fn
-    raise BlindSpecError(
-        f"Module '{module.__name__}' does not expose any supported entrypoint: {', '.join(names)}."
-    )
-
-
-def _call_with_supported_kwargs(fn: Any, candidates: dict[str, Any], positional: tuple[Any, ...] = ()) -> Any:
-    """Invoke ``fn`` passing only kwargs accepted by its signature."""
-    sig = inspect.signature(fn)
-    params = sig.parameters
-    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    if has_var_kw:
-        return fn(**candidates)
-    accepted = {k: v for k, v in candidates.items() if k in params}
-    if accepted and len(accepted) >= sum(
-        1
-        for p in params.values()
-        if p.default is inspect.Parameter.empty
-        and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-    ):
-        return fn(**accepted)
-    return fn(*positional)
 
 
 def run_masker(
-    masker_mod: Any | None,
     file_path: str,
     source: str,
     patch: str,
     spec_text: str,
     language: str,
 ) -> list[dict[str, Any]]:
-    if masker_mod is None:
-        return _stub_mask_file(file_path, source, patch, spec_text, language)
-    fn = _find_callable(masker_mod, ("mask_contract", "mask_file", "mask_diff", "mask"))
-    result = _call_with_supported_kwargs(
-        fn,
-        {
-            "file_path": file_path,
-            "source": source,
-            "code": source,
-            "patch": patch,
-            "diff": patch,
-            "spec_text": spec_text,
-            "language": language,
-        },
-        positional=(file_path, source, patch, spec_text),
-    )
-    if result is None:
-        return []
-    items = result if isinstance(result, list) else [result]
-    return [validate_masked_contract(item) for item in items]
+    """Mask a changed file via src.masker and validate each MaskedContract."""
+    norm_path = normalize_posix_path(file_path)
+    contracts = bs_masker.mask_from_diff(patch, spec_text, {norm_path: source})
+    if not contracts and language_for_path(norm_path) is not None:
+        # Fallback when a diff patch lacks a +++ header (e.g., synthetic snippet).
+        contracts = [
+            {
+                "file_path": norm_path,
+                "language": language,
+                "spec_text": spec_text,
+                "masked_source": bs_masker.mask_source(source, language, norm_path),
+                "changed_symbols": bs_masker.extract_changed_symbols(
+                    source, set(range(1, len(source.splitlines()) + 1)), language, norm_path
+                ),
+            }
+        ]
+    return [validate_masked_contract(item) for item in contracts]
 
 
-def run_generator(generator_mod: Any | None, contract: dict[str, Any]) -> list[Any]:
-    # BlindSpec invariant: the generator receives ONLY the MaskedContract.
-    if generator_mod is None:
-        return _stub_generate_tests(contract)
-    fn = _find_callable(generator_mod, ("generate_tests", "generate"))
-    result = _call_with_supported_kwargs(
-        fn,
-        {"contract": contract, "masked_contract": contract},
-        positional=(contract,),
-    )
-    if result is None:
-        return []
-    if isinstance(result, list):
-        return result
-    return [result]
+def run_generator(contract: dict[str, Any], workspace_path: Path) -> str:
+    """Generate validated tests strictly from a MaskedContract via src.generator."""
+    # BlindSpec invariant: the generator receives ONLY the MaskedContract (plus repo_root for import checks).
+    try:
+        return bs_generator.generate_tests(contract, repo_root=workspace_path)
+    except RuntimeError as exc:
+        if isinstance(exc, bs_generator.TestGenerationError):
+            raise
+        raise BlindSpecError(str(exc)) from exc
 
 
 def run_filter(
-    filter_mod: Any | None,
     contract: dict[str, Any],
-    generated_tests: list[Any],
+    test_code: str,
     workspace_path: Path,
 ) -> list[dict[str, Any]]:
-    if filter_mod is None:
-        return _stub_filter_failures(contract, generated_tests)
-    fn = _find_callable(
-        filter_mod,
-        ("filter_failures", "run_and_filter", "verify_and_filter", "verify_tests", "filter"),
-    )
-    result = _call_with_supported_kwargs(
-        fn,
-        {
-            "contract": contract,
-            "masked_contract": contract,
-            "generated_tests": generated_tests,
-            "tests": generated_tests,
-            "test_code": generated_tests,
-            "repo_root": str(workspace_path),
-            "workspace": str(workspace_path),
-        },
-        positional=(contract, generated_tests),
-    )
-    if result is None:
-        return []
-    items = result if isinstance(result, list) else [result]
-    return [validate_verified_failure(item) for item in items]
+    """Execute generated tests and judge failures via src.filter."""
+    try:
+        raw_results = bs_filter.run_and_filter(
+            repo_path=workspace_path,
+            contract=contract,
+            test_code=test_code,
+        )
+    except (FileNotFoundError, RuntimeError) as exc:
+        raise BlindSpecError(str(exc)) from exc
+    return [validate_verified_failure(item) for item in raw_results]
 
 
 def run_pipeline(
     changed_files: list[dict[str, str]],
     spec_text: str,
     workspace_path: Path,
+    *,
+    mask_only: bool = False,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Execute masker -> generator -> filter across all changed supported files."""
     if not changed_files:
         return []
-
-    masker_mod = _load_optional_module("src.masker")
-    generator_mod = _load_optional_module("src.generator")
-    filter_mod = _load_optional_module("src.filter")
 
     findings: list[tuple[str, dict[str, Any]]] = []
     for entry in changed_files:
@@ -484,16 +170,39 @@ def run_pipeline(
         if language is None:
             continue
         contracts = run_masker(
-            masker_mod=masker_mod,
             file_path=file_path,
             source=entry.get("source", ""),
             patch=entry.get("patch", ""),
             spec_text=spec_text,
             language=language,
         )
+        if mask_only:
+            continue
         for contract in contracts:
-            generated = run_generator(generator_mod, contract)
-            verified = run_filter(filter_mod, contract, generated, workspace_path)
+            try:
+                test_code = run_generator(contract, workspace_path)
+            except bs_generator.TestGenerationError as exc:
+                print(
+                    f"[blindspec] Warning: test generation failed for {contract['file_path']}: {exc}",
+                    file=sys.stderr,
+                )
+                symbol = contract["changed_symbols"][0] if contract["changed_symbols"] else contract["file_path"]
+                findings.append(
+                    (
+                        contract["file_path"],
+                        validate_verified_failure(
+                            {
+                                "symbol": symbol,
+                                "test_code": exc.last_code,
+                                "minimal_counterexample": exc.last_error or str(exc),
+                                "verdict": "TEST_ERROR",
+                                "spec_quote": "",
+                            }
+                        ),
+                    )
+                )
+                continue
+            verified = run_filter(contract, test_code, workspace_path)
             for failure in verified:
                 findings.append((contract["file_path"], failure))
     return findings
@@ -964,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print the Markdown report to stdout instead of posting a GitHub PR comment.",
+        help="Skip posting PR comments; with --local-diff, mask and validate contracts without calling an LLM.",
     )
     return parser
 
@@ -990,7 +699,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.local_diff is not None:
             repo_path = Path(args.repo_path).resolve()
             changed_files, spec_text = load_local_diff(args.local_diff, repo_path, spec_override)
-            findings = run_pipeline(changed_files, spec_text, workspace_path)
+            findings = run_pipeline(changed_files, spec_text, workspace_path, mask_only=dry_run)
             confirmed = filter_confirmed_bugs(findings)
             report = render_markdown_report(confirmed)
             sys.stdout.write(report)

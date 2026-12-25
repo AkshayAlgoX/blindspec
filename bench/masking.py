@@ -6,19 +6,27 @@ using only stdlib + tree-sitter (tree-sitter-python, tree-sitter-typescript).
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import tree_sitter
-import tree_sitter_python
-import tree_sitter_typescript
 
-PY_LANGUAGE = tree_sitter.Language(tree_sitter_python.language())
-TS_LANGUAGE = tree_sitter.Language(tree_sitter_typescript.language_typescript())
-TSX_LANGUAGE = tree_sitter.Language(tree_sitter_typescript.language_tsx())
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src import filter as bs_filter  # noqa: E402
+from src import generator as bs_generator  # noqa: E402
+from src import masker as bs_masker  # noqa: E402
+
+PY_LANGUAGE = bs_masker.PY_LANGUAGE
+TS_LANGUAGE = bs_masker.TS_LANGUAGE
+TSX_LANGUAGE = bs_masker.TSX_LANGUAGE
 
 DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$")
 HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
@@ -166,17 +174,24 @@ def validate_against_def(obj: Any, schema: dict[str, Any], def_name: str) -> lis
     return errors
 
 
-def validate_masked_contract(obj: dict[str, Any], schema: dict[str, Any]) -> list[str]:
-    errors = validate_against_def(obj, schema, "MaskedContract")
-    fp = obj.get("file_path")
-    if isinstance(fp, str):
-        if not fp or "\\" in fp or fp.startswith("/"):
-            errors.append(f"MaskedContract.file_path: must be relative POSIX path, got {fp!r}")
-    return errors
+def validate_masked_contract(obj: dict[str, Any], schema: dict[str, Any] | None = None) -> list[str]:
+    """Validate MaskedContract via src.generator (schema + zero unmasked body check)."""
+    del schema  # src.generator validates strictly against contracts/schema.json
+    try:
+        bs_generator.validate_masked_contract(obj)
+        return []
+    except bs_generator.ContractValidationError as exc:
+        return [str(exc)]
 
 
-def validate_verified_failure(obj: dict[str, Any], schema: dict[str, Any]) -> list[str]:
-    return validate_against_def(obj, schema, "VerifiedFailure")
+def validate_verified_failure(obj: dict[str, Any], schema: dict[str, Any] | None = None) -> list[str]:
+    """Validate VerifiedFailure via src.generator against contracts/schema.json."""
+    del schema
+    try:
+        bs_generator.validate_verified_failure(obj)
+        return []
+    except bs_generator.ContractValidationError as exc:
+        return [str(exc)]
 
 
 def reverse_unified_diff(patch_text: str) -> str:
@@ -379,7 +394,7 @@ def mask_python_hunk(hunk: DiffHunk) -> tuple[str, list[str], str]:
     raw_snippet = _dedent_lines(hunk.buggy_lines)
     ctx_sym = _extract_hunk_symbol(hunk.context, "python")
     if not raw_snippet.strip():
-        sig = f"def {ctx_sym}(...):\n    ..." if ctx_sym else "..."
+        sig = f"def {ctx_sym}(*args, **kwargs):\n    ..." if ctx_sym else "..."
         return sig, ([ctx_sym] if ctx_sym else []), "hunk_body_stub"
 
     parser = tree_sitter.Parser(PY_LANGUAGE)
@@ -398,14 +413,27 @@ def mask_python_hunk(hunk: DiffHunk) -> tuple[str, list[str], str]:
         if ctx_sym:
             if hunk.context.strip().startswith("class "):
                 return f"class {ctx_sym}:\n    ...", symbols, "hunk_body_stub"
-            return f"def {ctx_sym}(...):\n    ...", symbols, "hunk_body_stub"
+            return f"def {ctx_sym}(*args, **kwargs):\n    ...", symbols, "hunk_body_stub"
         return "...", symbols, "hunk_body_stub"
 
-    masked = _apply_replacements(src_bytes, edits)
-    if ctx_sym and ctx_sym not in symbols:
-        # Prefix with context only if symbol wasn't already inside snippet.
-        symbols.insert(0, ctx_sym)
-    return masked, symbols, "ast_body_mask"
+    masked = bs_masker.mask_source(raw_snippet, "python", "hunk.py")
+    try:
+        ast.parse(masked)
+    except SyntaxError:
+        if ctx_sym and ctx_sym not in symbols:
+            symbols.insert(0, ctx_sym)
+        if ctx_sym:
+            if hunk.context.strip().startswith("class "):
+                return f"class {ctx_sym}:\n    ...", symbols, "hunk_body_stub"
+            return f"def {ctx_sym}(*args, **kwargs):\n    ...", symbols, "hunk_body_stub"
+        return "...", symbols, "hunk_body_stub"
+    real_syms = bs_masker.extract_changed_symbols(
+        raw_snippet, set(range(1, len(raw_snippet.splitlines()) + 1)), "python", "hunk.py"
+    )
+    merged_syms = list(dict.fromkeys([*real_syms, *symbols]))
+    if ctx_sym and ctx_sym not in merged_syms:
+        merged_syms.insert(0, ctx_sym)
+    return masked, merged_syms, "ast_body_mask"
 
 
 def _ts_var_name_for_fn(node: tree_sitter.Node) -> str | None:
@@ -509,10 +537,15 @@ def mask_typescript_hunk(hunk: DiffHunk, is_tsx: bool) -> tuple[str, list[str], 
             )
         return "{ /* HIDDEN */ }", symbols, "hunk_body_stub"
 
-    masked = _apply_replacements(src_bytes, edits)
-    if ctx_sym and ctx_sym not in symbols:
-        symbols.insert(0, ctx_sym)
-    return masked, symbols, "ast_body_mask"
+    fake_path = "hunk.tsx" if is_tsx else "hunk.ts"
+    masked = bs_masker.mask_source(raw_snippet, "typescript", fake_path)
+    real_syms = bs_masker.extract_changed_symbols(
+        raw_snippet, set(range(1, len(raw_snippet.splitlines()) + 1)), "typescript", fake_path
+    )
+    merged_syms = list(dict.fromkeys([*real_syms, *symbols]))
+    if ctx_sym and ctx_sym not in merged_syms:
+        merged_syms.insert(0, ctx_sym)
+    return masked, merged_syms, "ast_body_mask"
 
 
 def build_masked_contracts(
@@ -601,21 +634,37 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip())
 
 
-def verify_spec_quote(spec_quote: str, spec_text: str) -> bool:
-    """Return True iff non-empty spec_quote matches spec_text verbatim (whitespace-normalized)."""
-    nq = _normalize_ws(spec_quote)
-    ns = _normalize_ws(spec_text)
-    return bool(nq) and nq in ns
+def verify_spec_quote(
+    spec_quote: str,
+    spec_text: str,
+    masked_source: str = "",
+    language: str = "python",
+) -> bool:
+    """Delegate strict verbatim sentence quote verification to src.filter."""
+    return bs_filter.is_exact_spec_quote(
+        spec_quote,
+        spec_text,
+        masked_source,
+        language=language,
+    )
 
 
-def extract_first_spec_quote(spec_text: str, max_len: int = 160) -> str:
-    """Extract a short verbatim substring from spec_text for dry-run schema verification."""
-    for line in (spec_text or "").splitlines():
-        stripped = line.strip()
-        if len(stripped) >= 12:
-            return stripped[:max_len]
-    stripped = (spec_text or "").strip()
-    return stripped[:max_len]
+def extract_first_spec_quote(
+    spec_text: str,
+    masked_source: str = "",
+    language: str = "python",
+) -> str:
+    """Extract the first complete verbatim sentence from spec_text/docstrings."""
+    for source in bs_filter.extract_allowed_spec_texts(spec_text, masked_source, language=language):
+        for paragraph in re.split(r"\r?\n\s*\r?\n", source):
+            lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+            if not lines:
+                continue
+            joined = " ".join(lines)
+            first = re.split(r"(?<=[.!?])\s+", joined)[0].strip()
+            if first and verify_spec_quote(first, spec_text, masked_source, language=language):
+                return first
+    return ""
 
 
 def audit_prompt_leakage(

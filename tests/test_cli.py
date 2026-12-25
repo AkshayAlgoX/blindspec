@@ -215,9 +215,16 @@ def _start_mock_github(state: _MockGitHubState) -> tuple[ThreadingHTTPServer, st
 
 
 class BlindSpecCLITests(unittest.TestCase):
-    def test_stub_masking_and_schema_validation(self) -> None:
+    def test_real_masking_and_schema_validation(self) -> None:
         py_src = "def add(a: int, b: int) -> int:\n    return a + b\n"
-        py_contracts = cli._stub_mask_file("pkg/math.py", py_src, "@@ -1,2 +1,2 @@\n+    return a + b", "Add two ints.", "python")
+        py_patch = (
+            "diff --git a/pkg/math.py b/pkg/math.py\n"
+            "--- a/pkg/math.py\n"
+            "+++ b/pkg/math.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            "+    return a + b\n"
+        )
+        py_contracts = cli.run_masker("pkg/math.py", py_src, py_patch, "Add two ints.", "python")
         self.assertEqual(len(py_contracts), 1)
         self.assertIn("...", py_contracts[0]["masked_source"])
         self.assertNotIn("return a + b", py_contracts[0]["masked_source"])
@@ -225,7 +232,14 @@ class BlindSpecCLITests(unittest.TestCase):
         self.assertEqual(py_contracts[0]["language"], "python")
 
         ts_src = "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n"
-        ts_contracts = cli._stub_mask_file("pkg/greet.tsx", ts_src, "@@ -1,3 +1,3 @@\n+export function greet", "Greet user.", "typescript")
+        ts_patch = (
+            "diff --git a/pkg/greet.tsx b/pkg/greet.tsx\n"
+            "--- a/pkg/greet.tsx\n"
+            "+++ b/pkg/greet.tsx\n"
+            "@@ -1,3 +1,3 @@\n"
+            "+export function greet(name: string): string {\n"
+        )
+        ts_contracts = cli.run_masker("pkg/greet.tsx", ts_src, ts_patch, "Greet user.", "typescript")
         self.assertIn("{ /* HIDDEN */ }", ts_contracts[0]["masked_source"])
         self.assertNotIn("return `hi", ts_contracts[0]["masked_source"])
         self.assertEqual(ts_contracts[0]["changed_symbols"], ["greet"])
@@ -244,7 +258,7 @@ class BlindSpecCLITests(unittest.TestCase):
                 }
             )
 
-    def test_local_diff_cli_dry_run_stubs_exit_zero(self) -> None:
+    def test_local_diff_cli_dry_run_exits_zero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _init_sample_repo(Path(tmp))
             report_file = repo / "report.md"
@@ -254,6 +268,7 @@ class BlindSpecCLITests(unittest.TestCase):
                     str(CLI_PATH),
                     "--local-diff",
                     "HEAD~1..HEAD",
+                    "--dry-run",
                     "--repo-path",
                     str(repo),
                     "--output",
@@ -267,103 +282,103 @@ class BlindSpecCLITests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             self.assertIn("<!-- blindspec-report -->", proc.stdout)
             self.assertIn("No confirmed bugs found.", proc.stdout)
-            self.assertIn("stub fallback", proc.stderr)
+            self.assertNotIn("stub fallback", proc.stderr)
             self.assertEqual(report_file.read_text(encoding="utf-8"), proc.stdout)
 
     def test_local_diff_confirmed_bug_filters_other_verdicts_and_exits_one(self) -> None:
+        from io import StringIO
+        from unittest.mock import patch
+
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             repo = _init_sample_repo(tmp_path / "repo")
-            overlay = tmp_path / "overlay"
-            (overlay / "src").mkdir(parents=True)
-            (overlay / "src" / "__init__.py").write_text("", encoding="utf-8")
-            (overlay / "src" / "masker.py").write_text(
-                "def mask_contract(file_path, source, patch, spec_text, language):\n"
-                "    return {\n"
-                "        'file_path': file_path,\n"
-                "        'language': language,\n"
-                "        'spec_text': spec_text,\n"
-                "        'masked_source': '...' if language == 'python' else '{ /* HIDDEN */ }',\n"
-                "        'changed_symbols': ['apply_discount'] if file_path.endswith('.py') else ['formatTotal'],\n"
-                "    }\n",
-                encoding="utf-8",
-            )
-            (overlay / "src" / "generator.py").write_text(
-                "def generate_tests(contract):\n"
-                "    assert 'masked_source' in contract\n"
-                "    return ['def test_cap(): assert apply_discount(100, 80) >= 50']\n",
-                encoding="utf-8",
-            )
-            (overlay / "src" / "filter.py").write_text(
-                "def filter_failures(contract, generated_tests):\n"
-                "    if contract['file_path'] != 'pkg/discount.py':\n"
-                "        return []\n"
-                "    assert 'Discount must never exceed 50%' in contract['spec_text']\n"
-                "    return [\n"
-                "        {\n"
-                "            'symbol': 'apply_discount',\n"
-                "            'test_code': generated_tests[0],\n"
-                "            'minimal_counterexample': {'price': 100.0, 'pct': 80.0},\n"
-                "            'verdict': 'CONFIRMED_BUG',\n"
-                "            'spec_quote': 'Discount must never exceed 50%.',\n"
-                "        },\n"
-                "        {\n"
-                "            'symbol': 'apply_discount',\n"
-                "            'test_code': 'def test_ambig(): pass',\n"
-                "            'minimal_counterexample': 'pct=None',\n"
-                "            'verdict': 'AMBIGUOUS_SPEC',\n"
-                "            'spec_quote': 'Unclear handling of None.',\n"
-                "        },\n"
-                "        {\n"
-                "            'symbol': 'apply_discount',\n"
-                "            'test_code': 'def test_err(): pass',\n"
-                "            'minimal_counterexample': 'timeout',\n"
-                "            'verdict': 'TEST_ERROR',\n"
-                "            'spec_quote': 'N/A',\n"
-                "        },\n"
-                "    ]\n",
-                encoding="utf-8",
-            )
-            # Load real CLI plus overlay modules in an isolated subprocess to verify full pipeline wiring.
-            # Notice we copy src/cli.py into overlay/src/cli.py so REPO_ROOT resolves to overlay.
-            (overlay / "src" / "cli.py").write_text(CLI_PATH.read_text(encoding="utf-8"), encoding="utf-8")
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(overlay / "src" / "cli.py"),
-                    "--local-diff",
-                    "HEAD~1..HEAD",
-                    "--repo-path",
-                    str(repo),
-                    "--spec",
-                    "Discount must never exceed 50%.",
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 1, msg=proc.stderr)
-            self.assertIn("CONFIRMED_BUG", proc.stdout)
-            self.assertIn("pkg/discount.py", proc.stdout)
-            self.assertIn("apply_discount", proc.stdout)
-            self.assertIn('"pct": 80.0', proc.stdout)
-            self.assertIn("> Discount must never exceed 50%.", proc.stdout)
-            self.assertNotIn("AMBIGUOUS_SPEC", proc.stdout)
-            self.assertNotIn("TEST_ERROR", proc.stdout)
-            self.assertNotIn("Unclear handling of None.", proc.stdout)
+
+            def fake_gen(contract: dict[str, Any], repo_root: Any = None) -> str:
+                self.assertIn("masked_source", contract)
+                self.assertNotIn("price - price", contract["masked_source"])
+                return "def test_cap():\n    assert apply_discount(100, 80) >= 50\n"
+
+            def fake_filter(repo_path: Any, contract: dict[str, Any], test_code: str) -> list[dict[str, Any]]:
+                if contract["file_path"] != "pkg/discount.py":
+                    return []
+                self.assertIn("Discount must never exceed 50%", contract["spec_text"])
+                return [
+                    {
+                        "symbol": "apply_discount",
+                        "test_code": test_code,
+                        "minimal_counterexample": {"price": 100.0, "pct": 80.0},
+                        "verdict": "CONFIRMED_BUG",
+                        "spec_quote": "Discount must never exceed 50%.",
+                    },
+                    {
+                        "symbol": "apply_discount",
+                        "test_code": "def test_ambig(): pass",
+                        "minimal_counterexample": "pct=None",
+                        "verdict": "AMBIGUOUS_SPEC",
+                        "spec_quote": "Unclear handling of None.",
+                    },
+                    {
+                        "symbol": "apply_discount",
+                        "test_code": "def test_err(): pass",
+                        "minimal_counterexample": "timeout",
+                        "verdict": "TEST_ERROR",
+                        "spec_quote": "N/A",
+                    },
+                ]
+
+            buf = StringIO()
+            with (
+                patch.object(cli.bs_generator, "generate_tests", side_effect=fake_gen),
+                patch.object(cli.bs_filter, "run_and_filter", side_effect=fake_filter),
+                patch.object(sys, "stdout", buf),
+            ):
+                rc = cli.main(
+                    [
+                        "--local-diff",
+                        "HEAD~1..HEAD",
+                        "--repo-path",
+                        str(repo),
+                        "--spec",
+                        "Discount must never exceed 50%.",
+                    ]
+                )
+            out = buf.getvalue()
+            self.assertEqual(rc, 1)
+            self.assertIn("CONFIRMED_BUG", out)
+            self.assertIn("pkg/discount.py", out)
+            self.assertIn("apply_discount", out)
+            self.assertIn('"pct": 80.0', out)
+            self.assertIn("> Discount must never exceed 50%.", out)
+            self.assertNotIn("AMBIGUOUS_SPEC", out)
+            self.assertNotIn("TEST_ERROR", out)
+            self.assertNotIn("Unclear handling of None.", out)
 
     def test_github_pr_mode_creates_and_updates_single_comment(self) -> None:
+        from io import StringIO
+        from unittest.mock import patch
+
         files = [
             {
                 "filename": "pkg/discount.py",
                 "status": "modified",
-                "patch": "@@ -1,2 +1,2 @@\n+    return price - price * (pct / 100.0)",
+                "patch": (
+                    "diff --git a/pkg/discount.py b/pkg/discount.py\n"
+                    "--- a/pkg/discount.py\n"
+                    "+++ b/pkg/discount.py\n"
+                    "@@ -1,2 +1,2 @@\n"
+                    "+    return price - price * (pct / 100.0)"
+                ),
             },
             {
                 "filename": "pkg/Badge.tsx",
                 "status": "added",
-                "patch": "@@ -0,0 +1,3 @@\n+export function Badge(label: string) { return <span>{label}</span>; }",
+                "patch": (
+                    "diff --git a/pkg/Badge.tsx b/pkg/Badge.tsx\n"
+                    "--- /dev/null\n"
+                    "+++ b/pkg/Badge.tsx\n"
+                    "@@ -0,0 +1,3 @@\n"
+                    "+export function Badge(label: string) { return <span>{label}</span>; }"
+                ),
             },
             {
                 "filename": "pkg/obsolete.py",
@@ -381,56 +396,48 @@ class BlindSpecCLITests(unittest.TestCase):
             "pkg/Badge.tsx": "export function Badge(label: string) {\n  return <span>{label}</span>;\n}\n",
         }
 
+        def fake_gen(contract: dict[str, Any], repo_root: Any = None) -> str:
+            return "assert apply_discount(100, 90) >= 50"
+
+        def fake_filter_confirmed(repo_path: Any, contract: dict[str, Any], test_code: str) -> list[dict[str, Any]]:
+            if contract["file_path"] != "pkg/discount.py":
+                return []
+            self.assertIn("Enforce discount bounds", contract["spec_text"])
+            self.assertIn("Linked Issue #7: Cap discounts at 50%", contract["spec_text"])
+            self.assertIn("Discount percentage must never exceed 50", contract["spec_text"])
+            return [
+                {
+                    "symbol": "apply_discount",
+                    "test_code": test_code,
+                    "minimal_counterexample": "price=100, pct=51",
+                    "verdict": "CONFIRMED_BUG",
+                    "spec_quote": "Discount percentage must never exceed 50 for any non-negative price.",
+                },
+                {
+                    "symbol": "apply_discount",
+                    "test_code": "skip",
+                    "minimal_counterexample": "x=0",
+                    "verdict": "TEST_ERROR",
+                    "spec_quote": "should never appear",
+                },
+            ]
+
+        def fake_filter_ambiguous(repo_path: Any, contract: dict[str, Any], test_code: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "symbol": "apply_discount",
+                    "test_code": "pass",
+                    "minimal_counterexample": "pct=-1",
+                    "verdict": "AMBIGUOUS_SPEC",
+                    "spec_quote": "ambiguous only",
+                }
+            ]
+
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             event_path = tmp_path / "event.json"
             event_path.write_text(json.dumps({"pull_request": {"number": 42}}), encoding="utf-8")
             gh_output = tmp_path / "gh_output.txt"
-
-            overlay = tmp_path / "overlay"
-            (overlay / "src").mkdir(parents=True)
-            (overlay / "src" / "cli.py").write_text(CLI_PATH.read_text(encoding="utf-8"), encoding="utf-8")
-            (overlay / "src" / "masker.py").write_text(
-                "def mask_file(file_path, source, patch, spec_text, language):\n"
-                "    return {\n"
-                "        'file_path': file_path,\n"
-                "        'language': language,\n"
-                "        'spec_text': spec_text,\n"
-                "        'masked_source': '...' if language == 'python' else '{ /* HIDDEN */ }',\n"
-                "        'changed_symbols': ['apply_discount'],\n"
-                "    }\n",
-                encoding="utf-8",
-            )
-            (overlay / "src" / "generator.py").write_text(
-                "def generate(contract):\n"
-                "    return ['assert apply_discount(100, 90) >= 50']\n",
-                encoding="utf-8",
-            )
-            (overlay / "src" / "filter.py").write_text(
-                "def run_and_filter(contract, generated_tests):\n"
-                "    if contract['file_path'] != 'pkg/discount.py':\n"
-                "        return []\n"
-                "    assert 'Enforce discount bounds' in contract['spec_text']\n"
-                "    assert 'Linked Issue #7: Cap discounts at 50%' in contract['spec_text']\n"
-                "    assert 'Discount percentage must never exceed 50' in contract['spec_text']\n"
-                "    return [\n"
-                "        {\n"
-                "            'symbol': 'apply_discount',\n"
-                "            'test_code': generated_tests[0],\n"
-                "            'minimal_counterexample': 'price=100, pct=51',\n"
-                "            'verdict': 'CONFIRMED_BUG',\n"
-                "            'spec_quote': 'Discount percentage must never exceed 50 for any non-negative price.',\n"
-                "        },\n"
-                "        {\n"
-                "            'symbol': 'apply_discount',\n"
-                "            'test_code': 'skip',\n"
-                "            'minimal_counterexample': 'x=0',\n"
-                "            'verdict': 'TEST_ERROR',\n"
-                "            'spec_quote': 'should never appear',\n"
-                "        },\n"
-                "    ]\n",
-                encoding="utf-8",
-            )
 
             # 1) Create new PR comment (no existing BlindSpec comment).
             state_create = _MockGitHubState(files, contents, comments=[{"id": 1, "body": "Human comment"}])
@@ -444,19 +451,17 @@ class BlindSpecCLITests(unittest.TestCase):
                     "GITHUB_TOKEN": "test-token",
                     "GITHUB_OUTPUT": str(gh_output),
                 }
-                proc = subprocess.run(
-                    [sys.executable, str(overlay / "src" / "cli.py")],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    check=False,
-                )
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(cli.bs_generator, "generate_tests", side_effect=fake_gen),
+                    patch.object(cli.bs_filter, "run_and_filter", side_effect=fake_filter_confirmed),
+                ):
+                    rc = cli.main([])
             finally:
                 server.shutdown()
                 server.server_close()
 
-            self.assertEqual(proc.returncode, 1, msg=proc.stderr)
+            self.assertEqual(rc, 1)
             self.assertEqual(len(state_create.posted_comments), 1)
             self.assertEqual(len(state_create.patched_comments), 0)
             body = state_create.posted_comments[0]["body"]
@@ -474,6 +479,7 @@ class BlindSpecCLITests(unittest.TestCase):
             # 1b) --dry-run prints Markdown to stdout and posts/patches nothing.
             state_dry = _MockGitHubState(files, contents, comments=[])
             server_dry, api_url_dry = _start_mock_github(state_dry)
+            dry_buf = StringIO()
             try:
                 env_dry = {
                     **os.environ,
@@ -482,37 +488,23 @@ class BlindSpecCLITests(unittest.TestCase):
                     "GITHUB_API_URL": api_url_dry,
                     "GITHUB_TOKEN": "test-token",
                 }
-                proc_dry = subprocess.run(
-                    [sys.executable, str(overlay / "src" / "cli.py"), "--dry-run"],
-                    env=env_dry,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    check=False,
-                )
+                with (
+                    patch.dict(os.environ, env_dry, clear=True),
+                    patch.object(cli.bs_generator, "generate_tests", side_effect=fake_gen),
+                    patch.object(cli.bs_filter, "run_and_filter", side_effect=fake_filter_confirmed),
+                    patch.object(sys, "stdout", dry_buf),
+                ):
+                    rc_dry = cli.main(["--dry-run"])
             finally:
                 server_dry.shutdown()
                 server_dry.server_close()
 
-            self.assertEqual(proc_dry.returncode, 1, msg=proc_dry.stderr)
+            self.assertEqual(rc_dry, 1)
             self.assertEqual(len(state_dry.posted_comments), 0)
             self.assertEqual(len(state_dry.patched_comments), 0)
-            self.assertIn("price=100, pct=51", proc_dry.stdout)
+            self.assertIn("price=100, pct=51", dry_buf.getvalue())
 
             # 2) Update existing BlindSpec comment idempotently and exit 0 when no CONFIRMED_BUG.
-            (overlay / "src" / "filter.py").write_text(
-                "def run_and_filter(contract, generated_tests):\n"
-                "    return [\n"
-                "        {\n"
-                "            'symbol': 'apply_discount',\n"
-                "            'test_code': 'pass',\n"
-                "            'minimal_counterexample': 'pct=-1',\n"
-                "            'verdict': 'AMBIGUOUS_SPEC',\n"
-                "            'spec_quote': 'ambiguous only',\n"
-                "        }\n"
-                "    ]\n",
-                encoding="utf-8",
-            )
             state_update = _MockGitHubState(
                 files,
                 contents,
@@ -527,19 +519,17 @@ class BlindSpecCLITests(unittest.TestCase):
                     "GITHUB_API_URL": api_url2,
                     "GITHUB_TOKEN": "test-token",
                 }
-                proc2 = subprocess.run(
-                    [sys.executable, str(overlay / "src" / "cli.py")],
-                    env=env2,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    check=False,
-                )
+                with (
+                    patch.dict(os.environ, env2, clear=True),
+                    patch.object(cli.bs_generator, "generate_tests", side_effect=fake_gen),
+                    patch.object(cli.bs_filter, "run_and_filter", side_effect=fake_filter_ambiguous),
+                ):
+                    rc2 = cli.main([])
             finally:
                 server2.shutdown()
                 server2.server_close()
 
-            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr)
+            self.assertEqual(rc2, 0)
             self.assertEqual(len(state_update.posted_comments), 0)
             self.assertEqual(len(state_update.patched_comments), 1)
             comment_id, patch_body = state_update.patched_comments[0]
@@ -567,6 +557,7 @@ class BlindSpecCLITests(unittest.TestCase):
                         str(CLI_PATH),
                         "--local-diff",
                         target,
+                        "--dry-run",
                         "--repo-path",
                         str(repo),
                     ],

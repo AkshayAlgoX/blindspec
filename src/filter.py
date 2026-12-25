@@ -495,6 +495,7 @@ def _run_python_tests(
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{repo_str}{os.pathsep}{existing_pp}" if existing_pp else repo_str
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     changed_symbols = valid_contract["changed_symbols"]
     default_symbol = changed_symbols[0] if changed_symbols else valid_contract["file_path"]
@@ -526,6 +527,8 @@ def _run_python_tests(
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
@@ -615,6 +618,8 @@ def _run_typescript_tests(
                     cwd=str(repo_root),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=timeout,
                 )
             except subprocess.TimeoutExpired:

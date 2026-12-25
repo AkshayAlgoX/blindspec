@@ -37,16 +37,18 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
 # Allow running both as `python bench/run_eval.py` and as a module.
 BENCH_DIR = Path(__file__).resolve().parent
-if str(BENCH_DIR) not in sys.path:
-    sys.path.insert(0, str(BENCH_DIR))
+REPO_ROOT = BENCH_DIR.parent
+for _p in (str(REPO_ROOT), str(BENCH_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from src import filter as bs_filter  # noqa: E402
+from src import generator as bs_generator  # noqa: E402
 from masking import (  # noqa: E402
     MaskResult,
     audit_prompt_leakage,
@@ -208,17 +210,16 @@ def build_prompt_for_condition(
         return system, user
 
     if condition == "C4":
-        system = (
-            "You are a Spec-Ambiguity Filter. Given ONLY a MaskedContract specification "
-            "and a failing candidate test with its counterexample, classify whether the failure "
-            "is a CONFIRMED_BUG, AMBIGUOUS_SPEC, or TEST_ERROR. Return strict JSON matching "
-            "the VerifiedFailure schema with an exact verbatim spec_quote from spec_text."
+        masked_joined = "\n\n".join(c.get("masked_source", "") for c in contracts)
+        system, user = bs_filter.build_judge_prompts(
+            spec_text,
+            masked_joined,
+            c3_test_code,
+            c3_failure_summary,
         )
-        user = (
-            f"Task ID: {task['instance_id']}\n\n"
-            f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
-            f"## Candidate Test (from C3)\n```\n{c3_test_code}\n```\n\n"
-            f"## Candidate Failure / Counterexample\n{c3_failure_summary}\n\n"
+        user += (
+            f"\n\nTask ID: {task['instance_id']}\n"
+            f"Candidate symbol hint: {contracts[0]['changed_symbols'][0] if contracts and contracts[0]['changed_symbols'] else task['instance_id']}\n"
             "Respond with ONLY a JSON object having exact keys: "
             "symbol, test_code, minimal_counterexample, verdict, spec_quote."
         )
@@ -227,82 +228,28 @@ def build_prompt_for_condition(
     raise ValueError(f"Unsupported condition: {condition}")
 
 
-def extract_code_block(text: str) -> str:
-    match = CODE_FENCE_RE.search(text or "")
-    return match.group(1).strip() if match else (text or "").strip()
+def extract_code_block(text: str, language: str = "python") -> str:
+    return bs_generator.extract_code_block(text, language)
 
 
 def call_llm(
     provider: str,
-    api_base: str,
+    api_base: str | None,
     model: str,
     system_prompt: str,
     user_prompt: str,
     timeout: int = 120,
 ) -> tuple[str, int, int]:
-    """Call an OpenAI-compatible or Anthropic Messages endpoint using stdlib urllib."""
-    if provider == "openai":
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            raise RuntimeError(
-                "OPENAI_API_KEY is not set. Set OPENAI_API_KEY or pass --dry-run."
-            )
-        url = api_base.rstrip("/") + "/chat/completions"
-        payload = {
-            "model": model,
-            "temperature": 0.0,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        }
-    elif provider == "anthropic":
-        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-        if not api_key:
-            raise RuntimeError(
-                "ANTHROPIC_API_KEY is not set. Set ANTHROPIC_API_KEY or pass --dry-run."
-            )
-        url = api_base.rstrip("/") + "/messages"
-        payload = {
-            "model": model,
-            "max_tokens": 4096,
-            "temperature": 0.0,
-            "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-        }
-    else:
-        raise ValueError(f"Unsupported provider: {provider}")
-
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
+    """Delegate LLM invocation with token accounting to src.generator."""
+    return bs_generator.call_llm_with_usage(
+        system_prompt,
+        user_prompt,
+        provider=provider,
+        model=model,
+        api_base=api_base,
+        temperature=0.0,
+        timeout=float(timeout),
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"LLM API call failed ({url}): {exc}") from exc
-
-    if provider == "openai":
-        text = body["choices"][0]["message"]["content"]
-        usage = body.get("usage") or {}
-        return str(text), int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
-
-    blocks = body.get("content") or []
-    text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-    usage = body.get("usage") or {}
-    return str(text), int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
 
 
 def build_dry_run_stub_test(condition: str, task: dict[str, Any], symbol: str) -> str:
@@ -523,9 +470,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--provider",
-        choices=("openai", "anthropic"),
-        default="openai",
-        help="LLM API provider (default: openai).",
+        choices=("openai", "anthropic", "gemini"),
+        default=None,
+        help="LLM API provider (auto-detected from env vars if omitted; defaults to openai).",
     )
     parser.add_argument(
         "--api-base",
@@ -611,23 +558,28 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     mode = "dry_run" if args.dry_run else "live"
-    model = args.model or ("dry-run" if args.dry_run else "gpt-4o-mini")
-    if args.provider == "openai":
-        api_base = args.api_base or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    else:
-        api_base = args.api_base or os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1")
+    provider = args.provider or os.environ.get("BLINDSPEC_PROVIDER", "").strip().lower()
+    if not provider:
+        if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+            provider = "gemini"
+        elif os.environ.get("ANTHROPIC_API_KEY"):
+            provider = "anthropic"
+        else:
+            provider = "openai"
+    model = args.model or (
+        "dry-run" if args.dry_run else bs_generator.DEFAULT_MODELS.get(provider, "gpt-4o-mini")
+    )
+    api_base = args.api_base
 
     default_in, default_out = DEFAULT_PRICES_PER_1M.get(model, (0.0, 0.0))
     in_price = 0.0 if args.dry_run else (args.input_price_per_1m if args.input_price_per_1m is not None else default_in)
     out_price = 0.0 if args.dry_run else (args.output_price_per_1m if args.output_price_per_1m is not None else default_out)
 
     if not args.dry_run:
-        key_var = "OPENAI_API_KEY" if args.provider == "openai" else "ANTHROPIC_API_KEY"
-        if not os.environ.get(key_var, "").strip():
-            print(
-                f"Error: live mode requires {key_var} to be set (or pass --dry-run).",
-                file=sys.stderr,
-            )
+        try:
+            bs_generator.resolve_llm_config(provider=provider, model=model)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
             return 2
         if not args.sandbox_cmd:
             print(
@@ -728,8 +680,9 @@ def main(argv: list[str] | None = None) -> int:
                     test_code = c3_state.get("test_code", "")
                     test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
                     est_prompt_tokens += int(c3_state.get("est_prompt_tokens", 0))
-                    quote = extract_first_spec_quote(spec_text)
-                    quote_verified = verify_spec_quote(quote, spec_text)
+                    masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
+                    quote = extract_first_spec_quote(spec_text, masked_joined, language=lang)
+                    quote_verified = verify_spec_quote(quote, spec_text, masked_joined, language=lang)
                     verified_failure_obj = {
                         "symbol": primary_symbol,
                         "test_code": test_code,
@@ -744,9 +697,9 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     if cond in ("C1", "C2", "C3"):
                         raw_resp, prompt_tokens, completion_tokens = call_llm(
-                            args.provider, api_base, model, sys_prompt, user_prompt
+                            provider, api_base, model, sys_prompt, user_prompt
                         )
-                        test_code = extract_code_block(raw_resp)
+                        test_code = extract_code_block(raw_resp, lang)
                         test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
                         buggy_pass, buggy_out = run_sandbox_check(
                             args.sandbox_cmd, task, test_code, side="buggy"
@@ -784,16 +737,20 @@ def main(argv: list[str] | None = None) -> int:
                             verdict = None
                         else:
                             raw_resp, filter_prompt_tokens, filter_completion_tokens = call_llm(
-                                args.provider, api_base, model, sys_prompt, user_prompt
+                                provider, api_base, model, sys_prompt, user_prompt
                             )
                             prompt_tokens += filter_prompt_tokens
                             completion_tokens += filter_completion_tokens
-                            parsed_text = extract_code_block(raw_resp)
+                            parsed_text = extract_code_block(raw_resp, "json")
                             verified_failure_obj = json.loads(parsed_text)
                             vf_errors = validate_verified_failure(verified_failure_obj, schema)
                             schema_errors.extend(vf_errors)
+                            masked_joined = "\n\n".join(c["masked_source"] for c in contracts)
                             quote_verified = verify_spec_quote(
-                                str(verified_failure_obj.get("spec_quote", "")), spec_text
+                                str(verified_failure_obj.get("spec_quote", "")),
+                                spec_text,
+                                masked_joined,
+                                language=lang,
                             )
                             raw_verdict = str(verified_failure_obj.get("verdict", "AMBIGUOUS_SPEC"))
                             if raw_verdict == "CONFIRMED_BUG" and not quote_verified:

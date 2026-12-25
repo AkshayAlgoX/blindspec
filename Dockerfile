@@ -15,6 +15,8 @@ COPY . /app
 
 RUN if [ -f /app/requirements.txt ]; then \
         pip install --no-cache-dir -r /app/requirements.txt; \
+    else \
+        pip install --no-cache-dir tree-sitter tree-sitter-python tree-sitter-typescript pytest hypothesis; \
     fi
 
 ENTRYPOINT ["python", "/app/src/cli.py"]

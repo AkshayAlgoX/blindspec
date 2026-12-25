@@ -427,35 +427,41 @@ def _post_json(
     return parsed
 
 
-def call_llm(
+def call_llm_with_usage(
     system_prompt: str,
     user_prompt: str,
     *,
     provider: str | None = None,
     model: str | None = None,
+    api_base: str | None = None,
+    temperature: float = 0.2,
     timeout: float = 60.0,
-) -> str:
-    """Call Gemini, OpenAI, or Anthropic REST API using environment credentials."""
+) -> tuple[str, int, int]:
+    """Call Gemini, OpenAI, or Anthropic REST API and return (text, prompt_tokens, completion_tokens)."""
     cfg = resolve_llm_config(provider=provider, model=model)
+    base_url = api_base.rstrip("/") if api_base else cfg.base_url
 
     if cfg.provider == "gemini":
-        url = f"{cfg.base_url}/models/{cfg.model}:generateContent"
+        url = f"{base_url}/models/{cfg.model}:generateContent"
         headers = {"x-goog-api-key": cfg.api_key}
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": 0.2},
+            "generationConfig": {"temperature": temperature},
         }
         data = _post_json(url, headers, payload, timeout=timeout)
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        usage = data.get("usageMetadata") or {}
+        prompt_tokens = int(usage.get("promptTokenCount", 0))
+        completion_tokens = int(usage.get("candidatesTokenCount", 0))
     elif cfg.provider == "openai":
-        url = f"{cfg.base_url}/chat/completions"
+        url = f"{base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {cfg.api_key}"}
         payload = {
             "model": cfg.model,
-            "temperature": 0.2,
+            "temperature": temperature,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -466,8 +472,11 @@ def call_llm(
         message = choices[0].get("message") or {} if choices else {}
         content = message.get("content", "")
         text = content if isinstance(content, str) else ""
+        usage = data.get("usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens", 0))
+        completion_tokens = int(usage.get("completion_tokens", 0))
     else:
-        url = f"{cfg.base_url}/v1/messages"
+        url = f"{base_url}/v1/messages"
         headers = {
             "x-api-key": cfg.api_key,
             "anthropic-version": "2023-06-01",
@@ -475,7 +484,7 @@ def call_llm(
         payload = {
             "model": cfg.model,
             "max_tokens": 4096,
-            "temperature": 0.2,
+            "temperature": temperature,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
@@ -486,9 +495,31 @@ def call_llm(
             for b in blocks
             if isinstance(b, dict) and b.get("type") == "text"
         )
+        usage = data.get("usage") or {}
+        prompt_tokens = int(usage.get("input_tokens", 0))
+        completion_tokens = int(usage.get("output_tokens", 0))
 
     if not text.strip():
         raise RuntimeError(f"LLM provider '{cfg.provider}' returned empty text.")
+    return text, prompt_tokens, completion_tokens
+
+
+def call_llm(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    timeout: float = 60.0,
+) -> str:
+    """Call Gemini, OpenAI, or Anthropic REST API using environment credentials."""
+    text, _, _ = call_llm_with_usage(
+        system_prompt,
+        user_prompt,
+        provider=provider,
+        model=model,
+        timeout=timeout,
+    )
     return text
 
 
@@ -701,6 +732,7 @@ def _check_python_collect(
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{repo_str}{os.pathsep}{existing_pp}" if existing_pp else repo_str
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     with tempfile.TemporaryDirectory(prefix="blindspec_check_") as tmpdir:
         test_file = Path(tmpdir) / "test_blindspec_check.py"
@@ -723,6 +755,8 @@ def _check_python_collect(
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
