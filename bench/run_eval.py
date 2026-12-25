@@ -115,8 +115,25 @@ def compute_cost(
     )
 
 
+def load_task_ids_file(path: Path) -> list[str]:
+    """Read newline-delimited instance_ids, ignoring blank lines and # comments."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line not in seen:
+            seen.add(line)
+            ids.append(line)
+    return ids
+
+
 def load_tasks(
-    data_dir: Path, languages: list[str], limit: int | None
+    data_dir: Path,
+    languages: list[str],
+    limit: int | None,
+    task_ids_file: Path | None = None,
 ) -> list[dict[str, Any]]:
     by_lang: dict[str, list[dict[str, Any]]] = {}
     file_map = {
@@ -143,6 +160,11 @@ def load_tasks(
         for lang in languages:
             if idx < len(by_lang[lang]):
                 interleaved.append(by_lang[lang][idx])
+
+    if task_ids_file is not None:
+        ordered_ids = load_task_ids_file(task_ids_file)
+        by_id = {str(task["instance_id"]): task for task in interleaved}
+        interleaved = [by_id[iid] for iid in ordered_ids if iid in by_id]
 
     if limit is not None:
         return interleaved[: max(0, limit)]
@@ -472,6 +494,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Evaluate only the first N interleaved tasks across selected languages.",
     )
     parser.add_argument(
+        "--task-ids-file",
+        type=Path,
+        default=None,
+        help="Optional path to a newline-delimited list of instance_ids to evaluate.",
+    )
+    parser.add_argument(
         "--languages",
         type=str,
         default="python,typescript",
@@ -621,7 +649,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     schema = load_schema(args.schema_path)
-    tasks = load_tasks(args.data_dir, languages=languages, limit=args.limit)
+    tasks = load_tasks(
+        args.data_dir,
+        languages=languages,
+        limit=args.limit,
+        task_ids_file=args.task_ids_file,
+    )
     if not tasks:
         print("Error: no tasks loaded.", file=sys.stderr)
         return 1

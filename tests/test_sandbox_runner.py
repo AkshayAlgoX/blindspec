@@ -185,3 +185,26 @@ def test_sandbox_runner_missing_test_returns_error_exit_2(tmp_path: Path) -> Non
     assert proc.returncode == 2
     payload = json.loads(proc.stdout)
     assert payload["status"] == "error"
+
+
+def test_run_eval_task_ids_file_filters_and_preserves_order(tmp_path: Path) -> None:
+    import run_eval  # type: ignore[import-not-found]
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    rows = [
+        {"instance_id": "a-1", "language": "python"},
+        {"instance_id": "b-2", "language": "python"},
+        {"instance_id": "c-3", "language": "python"},
+    ]
+    (data_dir / "python_slice.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+    )
+    ids_file = tmp_path / "ids.txt"
+    ids_file.write_text("# verified\nc-3\na-1\nmissing-99\n\na-1\n", encoding="utf-8")
+
+    selected = run_eval.load_tasks(data_dir, ["python"], limit=None, task_ids_file=ids_file)
+    assert [t["instance_id"] for t in selected] == ["c-3", "a-1"]
+
+    limited = run_eval.load_tasks(data_dir, ["python"], limit=1, task_ids_file=ids_file)
+    assert [t["instance_id"] for t in limited] == ["c-3"]

@@ -257,6 +257,21 @@ def _extract_patch_files(patch_text: str) -> list[str]:
     return files
 
 
+def _find_defining_patch_file(patch_files: list[str], worktree: Path, pattern: str) -> str | None:
+    regex = re.compile(pattern, re.MULTILINE)
+    for pf in patch_files:
+        candidate = worktree / pf
+        if not candidate.is_file():
+            continue
+        try:
+            content = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if regex.search(content):
+            return pf
+    return None
+
+
 def _resolve_pytest_targets(
     task: dict[str, Any],
     patch_files: list[str],
@@ -275,11 +290,26 @@ def _resolve_pytest_targets(
             method = unit_match.group("method")
             dotted = unit_match.group("dotted").split(".")
             cls_name = dotted[-1]
-            # Prefer pytest node id pointing directly at the patched test file.
-            targets.append(f"{patch_files[0]}::{cls_name}::{method}")
+            owner = (
+                _find_defining_patch_file(
+                    patch_files,
+                    worktree,
+                    rf"^\s*class\s+{re.escape(cls_name)}\b",
+                )
+                or patch_files[0]
+            )
+            targets.append(f"{owner}::{cls_name}::{method}")
             continue
         if patch_files and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", item):
-            targets.append(f"{patch_files[0]}::{item}")
+            owner = (
+                _find_defining_patch_file(
+                    patch_files,
+                    worktree,
+                    rf"^\s*(?:async\s+)?def\s+{re.escape(item)}\s*\(",
+                )
+                or patch_files[0]
+            )
+            targets.append(f"{owner}::{item}")
             continue
         if item not in targets:
             targets.append(item)
@@ -347,6 +377,31 @@ def _run_python_in_docker(
     return _classify_pytest_exit(proc.returncode, proc.stdout, proc.stderr), proc.stdout, proc.stderr
 
 
+def _resolve_django_labels(task: dict[str, Any], patch_files: list[str]) -> list[str]:
+    labels: list[str] = []
+    for item in task.get("fail_to_pass") or []:
+        text = str(item).strip()
+        if not text:
+            continue
+        match = _UNITTEST_ID_RE.match(text)
+        if match:
+            labels.append(f"{match.group('dotted')}.{match.group('method')}")
+            continue
+        desc_match = re.match(r"^.+?\((?P<dotted>[A-Za-z_][A-Za-z0-9_.]*)\)$", text)
+        if desc_match:
+            labels.append(desc_match.group("dotted"))
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_.]*$", text):
+            labels.append(text)
+    if labels:
+        return list(dict.fromkeys(labels))
+    return [
+        pf.removeprefix("tests/").removesuffix(".py").replace("/", ".")
+        for pf in patch_files
+        if pf.endswith(".py")
+    ]
+
+
 def _run_python_local(
     python_exe: str,
     worktree: Path,
@@ -371,21 +426,36 @@ def _run_python_local(
             )
             if apply_proc.returncode != 0:
                 return "error", apply_proc.stdout, f"Failed to apply test_patch: {apply_proc.stderr.strip()}"
-            targets = _resolve_pytest_targets(task, patch_files, worktree)
-            cmd = [
-                python_exe,
-                "-m",
-                "pytest",
-                "-q",
-                "--tb=short",
-                "-o",
-                "addopts=",
-                "-o",
-                "filterwarnings=default",
-                "-p",
-                "no:cacheprovider",
-                *targets,
-            ]
+
+            if task.get("repo") == "django/django" and (worktree / "tests" / "runtests.py").is_file():
+                labels = _resolve_django_labels(task, patch_files)
+                cmd = [
+                    python_exe,
+                    "tests/runtests.py",
+                    "--parallel",
+                    "1",
+                    "--verbosity",
+                    "1",
+                    *labels,
+                ]
+                run_cwd = worktree
+            else:
+                targets = _resolve_pytest_targets(task, patch_files, worktree)
+                cmd = [
+                    python_exe,
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "--tb=short",
+                    "-o",
+                    "addopts=",
+                    "-o",
+                    "filterwarnings=default",
+                    "-p",
+                    "no:cacheprovider",
+                    *targets,
+                ]
+                run_cwd = worktree
         else:
             local_test = tmp_path / test_file.name
             shutil.copyfile(test_file, local_test)
@@ -403,9 +473,10 @@ def _run_python_local(
                 "no:cacheprovider",
                 str(local_test),
             ]
+            run_cwd = worktree
 
         try:
-            proc = _run_cmd(cmd, cwd=worktree, env=env, timeout=timeout)
+            proc = _run_cmd(cmd, cwd=run_cwd, env=env, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             return "error", str(exc.stdout or ""), f"pytest timed out after {timeout:.1f}s"
 
