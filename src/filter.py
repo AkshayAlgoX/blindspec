@@ -48,7 +48,9 @@ _HYPOTHESIS_EXAMPLE_RE = re.compile(
     r"(Falsifying example|Failing test case):\s*(.+?)(?=\n\s*\n|\nExplanation:|\nYou can reproduce|\Z)",
     re.DOTALL,
 )
-_FAST_CHECK_CE_RE = re.compile(r"Counterexample:\s*(\[.*?\])", re.DOTALL)
+_FAST_CHECK_CE_RE = re.compile(r"Counterexample:\s*\[")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_SHRUNK_COUNT_RE = re.compile(r"Shrunk\s+\d+\s+time\(s\)")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _BULLET_PREFIX_RE = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+)")
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -348,6 +350,38 @@ def extract_failing_test_source(
     return test_code
 
 
+def _extract_fast_check_counterexample(text: str) -> str | None:
+    """Extract a balanced fast-check Counterexample: [...] array, including nested arrays."""
+    match = _FAST_CHECK_CE_RE.search(text)
+    if not match:
+        return None
+    start = match.end() - 1
+    depth = 0
+    in_quote: str | None = None
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in {"'", '"', "`"}:
+            in_quote = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return _normalize_ws(text[start : idx + 1])
+    line_end = text.find("\n", start)
+    raw = text[start:] if line_end == -1 else text[start:line_end]
+    return _normalize_ws(raw) or None
+
+
 def _is_repo_source_frame(line: str, repo_path: Path | None, test_file: str = "") -> bool:
     stripped = line.strip()
     if not stripped:
@@ -511,23 +545,27 @@ def extract_counterexample(
         return f"{case_ctx}\n{fallback}" if case_ctx else fallback
 
     # TypeScript / fast-check
+    clean_text = _ANSI_RE.sub("", text)
     ts_parts: list[str] = []
-    ce_match = _FAST_CHECK_CE_RE.search(text)
-    if ce_match:
-        ts_parts.append(f"Counterexample: {_normalize_ws(ce_match.group(1))}")
-    for raw_line in text.splitlines():
+    fc_ce = _extract_fast_check_counterexample(clean_text)
+    if fc_ce:
+        ts_parts.append(f"Counterexample: {fc_ce}")
+        shrunk_match = _SHRUNK_COUNT_RE.search(clean_text)
+        if shrunk_match:
+            ts_parts.append(shrunk_match.group(0))
+    for raw_line in clean_text.splitlines():
         stripped = raw_line.strip()
-        if stripped.startswith("at "):
+        if stripped.startswith("at ") or stripped.startswith("❯"):
             continue
         if any(
             marker in stripped
-            for marker in ("AssertionError", "Error:", "Expected", "Received")
+            for marker in ("AssertionError", "TypeError:", "Error:", "Expected", "Received")
         ):
             if not _is_repo_source_frame(stripped, repo):
                 ts_parts.append(stripped)
     if ts_parts:
         extracted = "\n".join(list(dict.fromkeys(ts_parts))[:6])
-        if ce_match is None and test_name and test_name not in extracted and "did not" in extracted.lower():
+        if fc_ce is None and test_name and test_name not in extracted and "did not" in extracted.lower():
             return f"Case: {test_name}\n{extracted}"
         return extracted
     return message_hint.strip() or "test failed"
@@ -702,6 +740,9 @@ def _run_typescript_tests(
 
     ext = ".test.tsx" if valid_contract["file_path"].endswith(".tsx") else ".test.ts"
     test_file = repo_root / f"blindspec_tmp_{uuid.uuid4().hex[:8]}{ext}"
+    env = os.environ.copy()
+    env["NO_COLOR"] = "1"
+    env["FORCE_COLOR"] = "0"
 
     with tempfile.TemporaryDirectory(prefix="blindspec_ts_") as tmpdir:
         report_path = Path(tmpdir) / "vitest-report.json"
@@ -714,9 +755,10 @@ def _run_typescript_tests(
                         "run",
                         "--reporter=json",
                         f"--outputFile={report_path}",
-                        str(test_file),
+                        test_file.name,
                     ],
                     cwd=str(repo_root),
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

@@ -37,6 +37,8 @@ from src import generator as bs_generator  # noqa: E402
 from src import masker as bs_masker  # noqa: E402
 
 SUPPORTED_EXTENSIONS = {".py", ".ts", ".tsx"}
+VALID_MODES = ("unit", "property")
+DEFAULT_MODE = "property"
 REPORT_MARKER = "<!-- blindspec-report -->"
 MAX_LINKED_ISSUES = 20
 
@@ -124,11 +126,29 @@ def run_masker(
     return [validate_masked_contract(item) for item in contracts]
 
 
-def run_generator(contract: dict[str, Any], workspace_path: Path) -> str:
+def resolve_mode(explicit_mode: str | None) -> str:
+    """Resolve test-generation mode (defaults to 'property' = C4_prop)."""
+    raw = explicit_mode if explicit_mode is not None else os.environ.get("INPUT_MODE", "")
+    mode = raw.strip().lower() or DEFAULT_MODE
+    if mode not in VALID_MODES:
+        raise BlindSpecError(
+            f"Invalid mode '{raw}'. Expected one of: {', '.join(VALID_MODES)}."
+        )
+    return mode
+
+
+def run_generator(
+    contract: dict[str, Any],
+    workspace_path: Path,
+    *,
+    mode: str = DEFAULT_MODE,
+) -> str:
     """Generate validated tests strictly from a MaskedContract via src.generator."""
     # BlindSpec invariant: the generator receives ONLY the MaskedContract (plus repo_root for import checks).
     try:
-        return bs_generator.generate_tests(contract, repo_root=workspace_path)
+        if mode == DEFAULT_MODE:
+            return bs_generator.generate_tests(contract, repo_root=workspace_path)
+        return bs_generator.generate_tests(contract, repo_root=workspace_path, mode=mode)
     except RuntimeError as exc:
         if isinstance(exc, bs_generator.TestGenerationError):
             raise
@@ -158,11 +178,13 @@ def run_pipeline(
     workspace_path: Path,
     *,
     mask_only: bool = False,
+    mode: str = DEFAULT_MODE,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Execute masker -> generator -> filter across all changed supported files."""
+    """Execute masker -> generator -> filter (C4_prop by default) across changed files."""
     if not changed_files:
         return []
 
+    resolved_mode = resolve_mode(mode)
     findings: list[tuple[str, dict[str, Any]]] = []
     for entry in changed_files:
         file_path = normalize_posix_path(entry["file_path"])
@@ -180,7 +202,7 @@ def run_pipeline(
             continue
         for contract in contracts:
             try:
-                test_code = run_generator(contract, workspace_path)
+                test_code = run_generator(contract, workspace_path, mode=resolved_mode)
             except bs_generator.TestGenerationError as exc:
                 print(
                     f"[blindspec] Warning: test generation failed for {contract['file_path']}: {exc}",
@@ -726,6 +748,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Repository workspace directory for test execution (defaults to GITHUB_WORKSPACE or --repo-path).",
     )
+    parser.add_argument(
+        "--mode",
+        choices=VALID_MODES,
+        default=None,
+        help=(
+            "Test generation mode (default: 'property', i.e. C4_prop: blind property-based "
+            "tests + Spec-Ambiguity Filter; 'unit' runs C4_unit: blind unit tests + filter)."
+        ),
+    )
     parser.add_argument("--output", default=None, help="Optional path to write the rendered Markdown report.")
     parser.add_argument(
         "--dry-run",
@@ -751,12 +782,15 @@ def main(argv: list[str] | None = None) -> int:
             spec_override = spec_path.read_text(encoding="utf-8")
 
         dry_run = args.dry_run or _parse_bool_env("INPUT_DRY_RUN")
+        mode = resolve_mode(args.mode)
         workspace_path = Path(args.workspace or os.environ.get("GITHUB_WORKSPACE") or args.repo_path).resolve()
 
         if args.local_diff is not None:
             repo_path = Path(args.repo_path).resolve()
             changed_files, spec_text = load_local_diff(args.local_diff, repo_path, spec_override)
-            findings = run_pipeline(changed_files, spec_text, workspace_path, mask_only=dry_run)
+            findings = run_pipeline(
+                changed_files, spec_text, workspace_path, mask_only=dry_run, mode=mode
+            )
             deduped = deduplicate_confirmed_bugs(findings)
             confirmed = [(p, b) for p, b, _ in deduped]
             counts = {
@@ -798,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
 
             spec_text = build_spec_text(pr_title, pr_body, linked_issues)
             changed_files = client.fetch_pr_files(pr_number, head_sha)
-            findings = run_pipeline(changed_files, spec_text, workspace_path)
+            findings = run_pipeline(changed_files, spec_text, workspace_path, mode=mode)
             deduped = deduplicate_confirmed_bugs(findings)
             confirmed = [(p, b) for p, b, _ in deduped]
             counts = {

@@ -619,12 +619,65 @@ class BlindSpecCLITests(unittest.TestCase):
     def test_action_and_dockerfile_sanity(self) -> None:
         action_text = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
         dockerfile_text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        license_text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+        workflow_text = (REPO_ROOT / ".github" / "workflows" / "dogfood.yml").read_text(encoding="utf-8")
+        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
         self.assertIn("using: 'docker'", action_text)
         self.assertIn("image: 'Dockerfile'", action_text)
         self.assertIn("github-token:", action_text)
+        self.assertIn("mode:", action_text)
+        self.assertIn("default: 'property'", action_text)
+        self.assertIn("INPUT_MODE", action_text)
         self.assertIn("confirmed-bugs:", action_text)
+        self.assertIn("branding:", action_text)
+        self.assertIn("icon: 'shield'", action_text)
+        self.assertIn("color: 'blue'", action_text)
+        self.assertIn("author:", action_text)
+
         self.assertIn('ENTRYPOINT ["python", "/app/src/cli.py"]', dockerfile_text)
         self.assertIn("safe.directory", dockerfile_text)
+        self.assertIn("nodejs", dockerfile_text)
+        self.assertIn("npm", dockerfile_text)
+        self.assertIn("COPY requirements.txt /app/requirements.txt", dockerfile_text)
+
+        self.assertIn("MIT License", license_text)
+        self.assertIn("uses: ./", workflow_text)
+        self.assertIn("--local-diff HEAD~1..HEAD --dry-run", workflow_text)
+        self.assertIn("C4_prop", readme_text)
+        self.assertIn("88.9%", readme_text)
+
+    def test_cli_mode_defaults_to_property_and_respects_flag_and_env(self) -> None:
+        from unittest.mock import patch
+
+        self.assertEqual(cli.resolve_mode(None), "property")
+        with patch.dict(os.environ, {"INPUT_MODE": "unit"}, clear=False):
+            self.assertEqual(cli.resolve_mode(None), "unit")
+            self.assertEqual(cli.resolve_mode("property"), "property")
+        with patch.dict(os.environ, {"INPUT_MODE": "bogus"}, clear=False):
+            with self.assertRaises(cli.BlindSpecError):
+                cli.resolve_mode(None)
+
+        seen_modes: list[str] = []
+
+        def fake_gen(contract: dict[str, Any], repo_root: Any = None, **kwargs: Any) -> str:
+            seen_modes.append(kwargs.get("mode", "property"))
+            return "def test_ok(): assert True\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_sample_repo(Path(tmp))
+            with (
+                patch.object(cli.bs_generator, "generate_tests", side_effect=fake_gen),
+                patch.object(cli.bs_filter, "run_and_filter", return_value=[]),
+            ):
+                rc_default = cli.main(["--local-diff", "HEAD~1..HEAD", "--repo-path", str(repo)])
+                rc_unit = cli.main(
+                    ["--local-diff", "HEAD~1..HEAD", "--repo-path", str(repo), "--mode", "unit"]
+                )
+        self.assertEqual(rc_default, 0)
+        self.assertEqual(rc_unit, 0)
+        self.assertIn("property", seen_modes)
+        self.assertIn("unit", seen_modes)
 
 
 if __name__ == "__main__":
