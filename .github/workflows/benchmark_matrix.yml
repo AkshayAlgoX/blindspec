@@ -42,6 +42,10 @@ on:
         description: "Comma-separated evaluation conditions"
         type: string
         default: C1,C2,C3,C4_c1,C4_unit,C4_prop
+      max_tasks:
+        description: "Optional max tasks per language (0 = all tasks; e.g. 5 for smoke test)"
+        type: string
+        default: "0"
       dry_run:
         description: "Validate masking, sharding, schema, and merging without LLM/sandbox calls"
         type: boolean
@@ -85,8 +89,10 @@ jobs:
     timeout-minutes: 30
     outputs:
       shards: ${{ steps.matrix.outputs.shards }}
+      num_shards: ${{ steps.matrix.outputs.num_shards }}
       run_python: ${{ steps.matrix.outputs.run_python }}
       run_typescript: ${{ steps.matrix.outputs.run_typescript }}
+      max_tasks: ${{ steps.matrix.outputs.max_tasks }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,15 +102,23 @@ jobs:
         env:
           INPUT_NUM_SHARDS: ${{ inputs.num_shards }}
           INPUT_LANGUAGES: ${{ inputs.languages }}
+          INPUT_MAX_TASKS: ${{ inputs.max_tasks }}
         run: |
           python3 - <<'PY'
           import json, os
           n = int(os.environ["INPUT_NUM_SHARDS"])
           langs = os.environ["INPUT_LANGUAGES"]
+          raw_max = (os.environ.get("INPUT_MAX_TASKS") or "0").strip()
+          max_tasks = int(raw_max) if raw_max else 0
+          if max_tasks < 0:
+              raise SystemExit(f"max_tasks must be >= 0, got {max_tasks}")
+          effective_shards = min(n, max_tasks) if max_tasks > 0 else n
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"shards={json.dumps(list(range(n)))}\n")
+              fh.write(f"shards={json.dumps(list(range(effective_shards)))}\n")
+              fh.write(f"num_shards={effective_shards}\n")
               fh.write(f"run_python={'true' if langs in ('both', 'python') else 'false'}\n")
               fh.write(f"run_typescript={'true' if langs in ('both', 'typescript') else 'false'}\n")
+              fh.write(f"max_tasks={max_tasks}\n")
           PY
 
       - name: Restore cached dataset slices
@@ -203,7 +217,8 @@ jobs:
           INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
           INPUT_CONDITIONS: ${{ inputs.conditions }}
           INPUT_SHARD_INDEX: ${{ matrix.shard }}
-          INPUT_NUM_SHARDS: ${{ inputs.num_shards }}
+          INPUT_NUM_SHARDS: ${{ needs.prepare.outputs.num_shards }}
+          INPUT_MAX_TASKS: ${{ needs.prepare.outputs.max_tasks }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_USE_DOCKER: ${{ inputs.use_docker }}
           INPUT_PULL_DOCKER: ${{ inputs.pull_docker }}
@@ -239,6 +254,9 @@ jobs:
             --log-dir "$LOG_DIR"
             --summary-csv "$LOG_DIR/summary.csv"
           )
+          if [ "${INPUT_MAX_TASKS:-0}" -gt 0 ]; then
+            CMD+=(--limit "$INPUT_MAX_TASKS")
+          fi
           if [ -n "$INPUT_OPENAI_BASE_URL" ]; then
             CMD+=(--api-base "$INPUT_OPENAI_BASE_URL")
           fi
@@ -294,14 +312,14 @@ jobs:
       - name: Enable Corepack
         run: corepack enable || true
 
-      - name: Restore cached vitest + fast-check + jsdom tools
+      - name: Restore cached vitest + fast-check + jsdom + React tools
         id: cache-ts-tools
         uses: actions/cache@v4
         with:
           path: bench/.repo_cache/ts_tools/node_modules
-          key: blindspec-ts-tools-node20-vitest-fast-check-jsdom-v2
+          key: blindspec-ts-tools-node20-vitest-fast-check-jsdom-react-v3
 
-      - name: Install shared vitest, fast-check, and jsdom tooling
+      - name: Install shared vitest, fast-check, jsdom, and React tooling
         if: steps.cache-ts-tools.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -310,7 +328,7 @@ jobs:
           if [ ! -f package.json ]; then
             npm init -y >/dev/null
           fi
-          npm install --no-audit --no-fund vitest fast-check jsdom
+          npm install --no-audit --no-fund vitest fast-check jsdom react react-dom @testing-library/react prop-types clsx @babel/runtime
 
       - name: Install BlindSpec dependencies
         run: |
@@ -340,7 +358,8 @@ jobs:
           INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
           INPUT_CONDITIONS: ${{ inputs.conditions }}
           INPUT_SHARD_INDEX: ${{ matrix.shard }}
-          INPUT_NUM_SHARDS: ${{ inputs.num_shards }}
+          INPUT_NUM_SHARDS: ${{ needs.prepare.outputs.num_shards }}
+          INPUT_MAX_TASKS: ${{ needs.prepare.outputs.max_tasks }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_PRICE_IN: ${{ inputs.input_price_per_1m }}
           INPUT_PRICE_OUT: ${{ inputs.output_price_per_1m }}
@@ -362,6 +381,9 @@ jobs:
             --log-dir "$LOG_DIR"
             --summary-csv "$LOG_DIR/summary.csv"
           )
+          if [ "${INPUT_MAX_TASKS:-0}" -gt 0 ]; then
+            CMD+=(--limit "$INPUT_MAX_TASKS")
+          fi
           if [ -n "$INPUT_OPENAI_BASE_URL" ]; then
             CMD+=(--api-base "$INPUT_OPENAI_BASE_URL")
           fi

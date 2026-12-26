@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -711,7 +712,7 @@ def test_docker_pydeps_probe_cache_network_none_and_django_conftest(
 def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """React/MUI/TSX tests run as .test.tsx with JSX + jsdom config; plain TS stays untouched."""
+    """React/MUI/TSX tests run as .test.tsx with Oxc JSX + jsdom; plain TS uses Oxc config without jsdom."""
     tools_dir = tmp_path / "ts_tools"
     bin_dir = tools_dir / "node_modules" / ".bin"
     bin_dir.mkdir(parents=True)
@@ -731,7 +732,7 @@ def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
 
     monkeypatch.setattr(sandbox_runner, "_run_cmd", fake_run_cmd)
 
-    # 1. MUI / React classic import -> .test.tsx, jsx: "transform", environment: "jsdom"
+    # 1. MUI / React import -> .test.tsx, oxc automatic JSX, jsdom, JSX-in-JS plugin, no esbuild
     wt = tmp_path / "wt"
     wt.mkdir()
     mui_test = tmp_path / "generated.test.ts"
@@ -754,11 +755,18 @@ def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
     args_mui, target_mui, cfg_mui = captured[-1]
     assert target_mui is not None and target_mui.endswith("__blindspec_test__.test.tsx")
     assert "--config" in args_mui
-    assert cfg_mui is not None and 'jsx: "transform"' in cfg_mui and 'environment: "jsdom"' in cfg_mui
+    assert cfg_mui is not None
+    assert "esbuild" not in cfg_mui
+    assert "oxc:" in cfg_mui
+    assert 'runtime: JSX_RUNTIME' in cfg_mui
+    assert 'const JSX_RUNTIME = "automatic";' in cfg_mui
+    assert "blindspecJsxInJsPlugin" in cfg_mui
+    assert 'lang: "jsx"' in cfg_mui
+    assert 'environment: "jsdom"' in cfg_mui
     assert not (wt / "__blindspec_vitest.config.mjs").exists()
     assert not (wt / "__blindspec_test__.test.tsx").exists()
 
-    # 2. JSX without explicit React import -> automatic JSX transform
+    # 2. JSX without explicit React import -> automatic JSX runtime + jsdom
     auto_test = tmp_path / "auto.test.ts"
     auto_test.write_text(
         "import { test, expect } from 'vitest';\n"
@@ -770,9 +778,12 @@ def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
     )
     _args_auto, target_auto, cfg_auto = captured[-1]
     assert target_auto is not None and target_auto.endswith("__blindspec_test__.test.tsx")
-    assert cfg_auto is not None and 'jsx: "automatic"' in cfg_auto and 'environment: "jsdom"' in cfg_auto
+    assert cfg_auto is not None
+    assert "esbuild" not in cfg_auto
+    assert 'const JSX_RUNTIME = "automatic";' in cfg_auto
+    assert 'environment: "jsdom"' in cfg_auto
 
-    # 3. Plain TS repo with generics and comparisons -> stays .test.ts with no temp config
+    # 3. Plain TS repo -> stays .test.ts, emits Oxc config with aliases/fallback but NO jsdom
     plain_test = tmp_path / "plain.test.ts"
     plain_test.write_text(
         "import { test, expect } from 'vitest';\n"
@@ -790,13 +801,146 @@ def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
     )
     args_plain, target_plain, cfg_plain = captured[-1]
     assert target_plain is not None and target_plain.endswith("__blindspec_test__.test.ts")
-    assert "--config" not in args_plain
-    assert cfg_plain is None
+    assert "--config" in args_plain
+    assert cfg_plain is not None
+    assert "esbuild" not in cfg_plain
+    assert "oxc:" in cfg_plain
+    assert 'environment: "jsdom"' not in cfg_plain
+    assert "plugins: [blindspecRelativeFallbackPlugin]" in cfg_plain
 
-    # 4. Workflow installs jsdom and bumps cache key
+    # 4. Workflow installs shared React deps, bumps cache key to v3, and wires max_tasks
     wf_raw = (REPO_ROOT / ".github" / "workflows" / "benchmark_matrix.yml").read_text(encoding="utf-8")
-    assert "npm install --no-audit --no-fund vitest fast-check jsdom" in wf_raw
-    assert "blindspec-ts-tools-node20-vitest-fast-check-jsdom-v2" in wf_raw
+    assert "blindspec-ts-tools-node20-vitest-fast-check-jsdom-react-v3" in wf_raw
+    assert (
+        "npm install --no-audit --no-fund vitest fast-check jsdom react react-dom "
+        "@testing-library/react prop-types clsx @babel/runtime"
+    ) in wf_raw
+    assert "max_tasks:" in wf_raw
+    assert '--limit "$INPUT_MAX_TASKS"' in wf_raw
+
+
+def test_vitest_config_oxc_monorepo_aliases_vue_defines_and_relative_fallback(
+    tmp_path: Path,
+) -> None:
+    """Generated Vitest config wires Oxc JSX, monorepo aliases, Vue defines, and working resolveId fallback."""
+    wt = tmp_path / "repo"
+    # Monorepo package with src/index.js + internal target file
+    mui_pkg = wt / "packages" / "material-ui"
+    (mui_pkg / "src" / "internal").mkdir(parents=True)
+    (mui_pkg / "package.json").write_text(json.dumps({"name": "@material-ui/core"}), encoding="utf-8")
+    (mui_pkg / "src" / "index.js").write_text("export const x = 1;\n", encoding="utf-8")
+    switch_classes = mui_pkg / "src" / "internal" / "switchBaseClasses.js"
+    switch_classes.write_text("export const classes = {};\n", encoding="utf-8")
+
+    # Nested 2-level monorepo package without index file -> maps to src dir
+    nested_pkg = wt / "packages" / "group" / "reactivity"
+    (nested_pkg / "src").mkdir(parents=True)
+    (nested_pkg / "package.json").write_text(json.dumps({"name": "@vue/reactivity"}), encoding="utf-8")
+    (nested_pkg / "src" / "ref.ts").write_text("export const ref = (v) => v;\n", encoding="utf-8")
+
+    # Root-relative target for leading '../' stripping
+    dyn_theme = wt / "src" / "generators" / "dynamic-theme.ts"
+    dyn_theme.parent.mkdir(parents=True)
+    dyn_theme.write_text("export const theme = true;\n", encoding="utf-8")
+
+    # Shared ts_tools packages absent from worktree/node_modules
+    tools_dir = tmp_path / "ts_tools"
+    for pkg in ("react", "react-dom", "clsx", "prop-types"):
+        (tools_dir / "node_modules" / pkg).mkdir(parents=True)
+    clsx_entry = tools_dir / "node_modules" / "clsx" / "index.js"
+    clsx_entry.write_text("module.exports = () => '';\n", encoding="utf-8")
+
+    task = {
+        "repo": "vuejs/core",
+        "source_files": ["packages/material-ui/src/internal/SwitchBase.js"],
+    }
+    cfg_path = sandbox_runner._write_vitest_config(
+        wt,
+        needs_jsx=True,
+        needs_dom=True,
+        task=task,
+        repo_slug="vuejs/core",
+        ts_tools_dir=tools_dir,
+    )
+    cfg_text = cfg_path.read_text(encoding="utf-8")
+
+    # No deprecated esbuild key; Oxc automatic JSX present
+    assert "esbuild" not in cfg_text
+    assert "oxc:" in cfg_text
+    assert 'const JSX_RUNTIME = "automatic";' in cfg_text
+
+    # Monorepo aliases for both subpath and root entries
+    assert "@material-ui/core/(.+)$" in cfg_text
+    assert (mui_pkg / "src").resolve().as_posix() + "/$1" in cfg_text
+    assert "@material-ui/core$" in cfg_text
+    assert (mui_pkg / "src").resolve().as_posix() + "/index" in cfg_text
+    assert "@vue/reactivity/(.+)$" in cfg_text
+    assert "@vue/reactivity$" in cfg_text
+    assert (nested_pkg / "src").resolve().as_posix() in cfg_text
+
+    # Shared ts_tools package alias
+    assert (tools_dir / "node_modules" / "react").resolve().as_posix() in cfg_text
+    assert (tools_dir / "node_modules" / "clsx").resolve().as_posix() in cfg_text
+
+    # All 13 Vue define constants
+    for key, val in (
+        ("__DEV__", "true"),
+        ("__TEST__", "true"),
+        ("__BROWSER__", "false"),
+        ("__GLOBAL__", "false"),
+        ("__ESM_BUNDLER__", "true"),
+        ("__ESM_BROWSER__", "false"),
+        ("__NODE_JS__", "true"),
+        ("__SSR__", "true"),
+        ("__COMPAT__", "false"),
+        ("__FEATURE_OPTIONS_API__", "true"),
+        ("__FEATURE_PROD_DEVTOOLS__", "false"),
+        ("__FEATURE_PROD_HYDRATION_MISMATCH_DETAILS__", "false"),
+        ("__VERSION__", '"\\"3.0.0\\""'),
+    ):
+        assert f"{key}: {val}," in cfg_text
+
+    # Exercise the generated config and relative fallback plugin in Node if installed.
+    node_bin = shutil.which("node")
+    if node_bin:
+        probe = (
+            f"import cfg from {json.dumps(cfg_path.resolve().as_uri())};\n"
+            "const plugin = cfg.plugins.find((p) => p.name === 'blindspec-relative-fallback');\n"
+            "if (!plugin) throw new Error('missing fallback plugin');\n"
+            "const missCtx = { async resolve() { return null; } };\n"
+            "const hitCtx = { async resolve() { return { id: '/already/resolved.ts' }; } };\n"
+            f"const importer = {json.dumps((wt / '__blindspec_test__.test.tsx').resolve().as_posix())};\n"
+            "const r1 = await plugin.resolveId.call(missCtx, './switchBaseClasses', importer, {});\n"
+            "const r2 = await plugin.resolveId.call(missCtx, '../src/generators/dynamic-theme', importer, {});\n"
+            "const r3 = await plugin.resolveId.call(missCtx, './does-not-exist', importer, {});\n"
+            "const r4 = await plugin.resolveId.call(hitCtx, './switchBaseClasses', importer, {});\n"
+            "const r5 = await plugin.resolveId.call(missCtx, 'clsx', importer, {});\n"
+            "const aliasMatches = {\n"
+            "  sub: cfg.resolve.alias.find((a) => a.find.test('@material-ui/core/Button'))?.replacement,\n"
+            "  root: cfg.resolve.alias.find((a) => a.find.test('@material-ui/core'))?.replacement,\n"
+            "  nested: cfg.resolve.alias.find((a) => a.find.test('@vue/reactivity'))?.replacement,\n"
+            "  noCollision: cfg.resolve.alias.some((a) => a.find.test('@material-ui/core-extra')),\n"
+            "};\n"
+            "console.log(JSON.stringify({ r1, r2, r3, r4, r5, aliasMatches }));\n"
+        )
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert Path(data["r1"]).resolve() == switch_classes.resolve()
+        assert Path(data["r2"]).resolve() == dyn_theme.resolve()
+        assert data["r3"] is None
+        assert data["r4"] == {"id": "/already/resolved.ts"}
+        assert Path(data["r5"]).resolve() == clsx_entry.resolve()
+        assert data["aliasMatches"]["sub"].endswith("/packages/material-ui/src/$1")
+        assert data["aliasMatches"]["root"].endswith("/packages/material-ui/src/index")
+        assert data["aliasMatches"]["nested"].endswith("/packages/group/reactivity/src")
+        assert data["aliasMatches"]["noCollision"] is False
 
 
 def test_leak_checker_excludes_boilerplate_imports_only() -> None:

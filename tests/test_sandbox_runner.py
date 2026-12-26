@@ -837,3 +837,5 @@ def test_run_eval_uses_generator_ts_prompts_for_c2_and_c3() -> None:
     assert "do NOT use fast-check" in c2_sys
     assert "* as fc" in c3_sys
     assert "await fc.assert(fc.property(" in c3_sys
+    assert "runs from the repository root" in c2_sys
+    assert "runs from the repository root" in c3_sys

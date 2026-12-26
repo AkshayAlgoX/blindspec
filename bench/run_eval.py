@@ -228,11 +228,18 @@ def build_prompt_for_condition(
             )
             symbols = [s for c in contracts for s in c["changed_symbols"]]
             symbols_line = f"Changed symbols: {', '.join(symbols)}\n\n" if symbols else ""
+            ts_root_note = (
+                "The test file runs from the repository root, so keep all relative imports "
+                "repo-root relative (e.g., './src/...' or './packages/...').\n\n"
+                if language == "typescript"
+                else ""
+            )
             user = (
                 f"Language: {language} ({framework})\n"
                 f"Task ID: {task['instance_id']}\n"
                 f"Repository: {task['repo']}\n\n"
                 f"{symbols_line}"
+                f"{ts_root_note}"
                 f"## Specification\n{spec_text}\n\n"
                 f"## Full Buggy Source Files\n{file_blocks}\n\n"
                 "Return ONLY a single runnable test file inside a fenced code block."

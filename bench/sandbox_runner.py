@@ -1071,7 +1071,7 @@ _REACT_IMPORT_RE = re.compile(
     r"""require\(\s*['"](?:react|react-dom)['"]\s*\)|"""
     r"""\bimport\s+(?:\*\s+as\s+)?React\b)""",
 )
-_REACT_DEFAULT_IMPORT_RE = re.compile(r"\bimport\s+(?:\*\s+as\s+)?React\b")
+_CLASSIC_JSX_PRAGMA_RE = re.compile(r"/\*\s*@jsx\s+React\.createElement\s*\*/")
 _JSX_TAG_RE = re.compile(
     r"(?:<>|</>|"
     r"</[A-Za-z][A-Za-z0-9_.]*\s*>|"
@@ -1081,6 +1081,111 @@ _JSX_TAG_RE = re.compile(
 _DOM_GLOBAL_RE = re.compile(
     r"\b(?:document|window|HTMLElement|Element|navigator|localStorage|sessionStorage)\b"
 )
+_SHARED_TS_TOOL_PACKAGES = (
+    "vitest",
+    "fast-check",
+    "jsdom",
+    "react",
+    "react-dom",
+    "@testing-library/react",
+    "prop-types",
+    "clsx",
+    "@babel/runtime",
+)
+_VUE_CORE_DEFINES: dict[str, Any] = {
+    "__DEV__": True,
+    "__TEST__": True,
+    "__BROWSER__": False,
+    "__GLOBAL__": False,
+    "__ESM_BUNDLER__": True,
+    "__ESM_BROWSER__": False,
+    "__NODE_JS__": True,
+    "__SSR__": True,
+    "__COMPAT__": False,
+    "__FEATURE_OPTIONS_API__": True,
+    "__FEATURE_PROD_DEVTOOLS__": False,
+    "__FEATURE_PROD_HYDRATION_MISMATCH_DETAILS__": False,
+    "__VERSION__": '"3.0.0"',
+}
+
+
+def _escape_js_regex(text: str) -> str:
+    return re.sub(r"([.*+?^${}()|[\]\\])", r"\\\1", text)
+
+
+def _discover_monorepo_aliases(worktree: Path) -> list[tuple[str, str]]:
+    """Scan packages/*/package.json and packages/*/*/package.json for Vite resolve.alias entries."""
+    pkg_files = sorted(
+        {
+            *worktree.glob("packages/*/package.json"),
+            *worktree.glob("packages/*/*/package.json"),
+        }
+    )
+    entries: list[tuple[str, str, str]] = []
+    seen_names: set[str] = set()
+    index_candidates = ("index.ts", "index.tsx", "index.mts", "index.js", "index.jsx", "index.mjs")
+    for pkg_json in pkg_files:
+        if not pkg_json.is_file():
+            continue
+        try:
+            data = json.loads(pkg_json.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        name = str(data.get("name") or "").strip()
+        if not name or name in seen_names:
+            continue
+        src_dir = pkg_json.parent / "src"
+        if not src_dir.is_dir():
+            continue
+        seen_names.add(name)
+        src_posix = src_dir.resolve().as_posix()
+        root_target = (
+            f"{src_posix}/index"
+            if any((src_dir / idx).is_file() for idx in index_candidates)
+            else src_posix
+        )
+        entries.append((name, src_posix, root_target))
+
+    entries.sort(key=lambda item: (-len(item[0]), item[0]))
+    aliases: list[tuple[str, str]] = []
+    for name, src_posix, _root_target in entries:
+        aliases.append((f"^{_escape_js_regex(name)}/(.+)$", f"{src_posix}/$1"))
+    for name, _src_posix, root_target in entries:
+        aliases.append((f"^{_escape_js_regex(name)}$", root_target))
+    return aliases
+
+
+def _discover_shared_ts_tool_aliases(
+    worktree: Path,
+    ts_tools_dir: Path | None,
+) -> list[tuple[str, str]]:
+    """Map shared React/Vitest packages in ts_tools/node_modules when absent from worktree."""
+    if ts_tools_dir is None:
+        return []
+    tools_nm = ts_tools_dir / "node_modules"
+    if not tools_nm.is_dir():
+        return []
+    aliases: list[tuple[str, str]] = []
+    for pkg in _SHARED_TS_TOOL_PACKAGES:
+        if (worktree / "node_modules" / pkg).exists():
+            continue
+        candidate = tools_nm / pkg
+        if candidate.is_dir():
+            aliases.append((f"^{_escape_js_regex(pkg)}$", candidate.resolve().as_posix()))
+    return aliases
+
+
+def _primary_target_dir(worktree: Path, task: dict[str, Any] | None) -> Path | None:
+    if not task:
+        return None
+    for key in ("source_files", "changed_files"):
+        for item in task.get(key) or ():
+            rel = str(item).strip().replace("\\", "/").lstrip("/")
+            if rel:
+                return (worktree / rel).resolve().parent
+    return None
 
 
 def _ts_needs_jsx_and_dom(
@@ -1090,7 +1195,7 @@ def _ts_needs_jsx_and_dom(
     task: dict[str, Any] | None = None,
     repo_slug: str = "",
 ) -> tuple[bool, bool, str]:
-    """Return (needs_jsx, needs_dom, jsx_mode) for TypeScript/TSX Vitest execution."""
+    """Return (needs_jsx, needs_dom, jsx_runtime) for TypeScript/TSX Vitest execution."""
     task_data = task or {}
     repo_lower = (repo_slug or str(task_data.get("repo") or "")).strip().lower()
     target_files = [
@@ -1113,19 +1218,194 @@ def _ts_needs_jsx_and_dom(
     )
     uses_dom = bool(_DOM_GLOBAL_RE.search(test_code))
     needs_dom = needs_jsx or uses_dom
-    jsx_mode = "transform" if _REACT_DEFAULT_IMPORT_RE.search(test_code) else "automatic"
-    return needs_jsx, needs_dom, jsx_mode
+    jsx_runtime = "classic" if _CLASSIC_JSX_PRAGMA_RE.search(test_code) else "automatic"
+    return needs_jsx, needs_dom, jsx_runtime
 
 
-def _write_vitest_config(worktree: Path, *, needs_jsx: bool, needs_dom: bool, jsx_mode: str) -> Path:
-    parts: list[str] = []
-    if needs_jsx:
-        parts.append(f'  esbuild: {{ jsx: "{jsx_mode}" }},')
-    if needs_dom:
-        parts.append('  test: { environment: "jsdom" },')
+def _write_vitest_config(
+    worktree: Path,
+    *,
+    needs_jsx: bool,
+    needs_dom: bool,
+    jsx_mode: str = "automatic",
+    task: dict[str, Any] | None = None,
+    repo_slug: str = "",
+    ts_tools_dir: Path | None = None,
+) -> Path:
+    """Write a temporary Vite 8 / Vitest 4 config using Oxc JSX, monorepo aliases, Vue defines, and fallback resolution."""
+    jsx_runtime = "classic" if jsx_mode in {"classic", "transform"} else "automatic"
+    repo_lower = (repo_slug or str((task or {}).get("repo") or "")).strip().lower()
+    repo_root_posix = worktree.resolve().as_posix()
+    primary_dir = _primary_target_dir(worktree, task)
+    primary_dir_posix = primary_dir.as_posix() if primary_dir is not None else ""
+    tools_nm_dir = (
+        (ts_tools_dir / "node_modules").resolve()
+        if ts_tools_dir is not None and (ts_tools_dir / "node_modules").is_dir()
+        else None
+    )
+    tools_nm_posix = tools_nm_dir.as_posix() if tools_nm_dir is not None else ""
+    vite_entry = (
+        (tools_nm_dir / "vite" / "dist" / "node" / "index.js").resolve().as_uri()
+        if tools_nm_dir is not None
+        and (tools_nm_dir / "vite" / "dist" / "node" / "index.js").is_file()
+        else "vite"
+    )
+
+    aliases = [
+        *_discover_monorepo_aliases(worktree),
+        *_discover_shared_ts_tool_aliases(worktree, ts_tools_dir),
+    ]
+    alias_lines = [
+        f"      {{ find: new RegExp({json.dumps(pattern)}), replacement: {json.dumps(replacement)} }},"
+        for pattern, replacement in aliases
+    ]
+    alias_block = "[\n" + "\n".join(alias_lines) + "\n    ]" if alias_lines else "[]"
+
+    define_block = ""
+    if repo_lower == "vuejs/core":
+        define_lines = [
+            f"    {key}: {json.dumps(val)},"
+            for key, val in _VUE_CORE_DEFINES.items()
+        ]
+        define_block = "  define: {\n" + "\n".join(define_lines) + "\n  },\n"
+
+    test_block = '  test: { environment: "jsdom" },\n' if needs_dom else ""
+    plugins_expr = (
+        "[blindspecJsxInJsPlugin, blindspecRelativeFallbackPlugin]"
+        if needs_jsx
+        else "[blindspecRelativeFallbackPlugin]"
+    )
+
+    config_text = f"""import fs from "node:fs";
+import path from "node:path";
+import {{ createRequire }} from "node:module";
+
+const REPO_ROOT = {json.dumps(repo_root_posix)};
+const PRIMARY_TARGET_DIR = {json.dumps(primary_dir_posix)};
+const TS_TOOLS_NM = {json.dumps(tools_nm_posix)};
+const VITE_ENTRY = {json.dumps(vite_entry)};
+const JSX_RUNTIME = {json.dumps(jsx_runtime)};
+const EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const INDEX_FILES = ["index.ts", "index.tsx", "index.mts", "index.js", "index.jsx", "index.mjs"];
+const JSX_TAG_HINT = /<[A-Za-z][A-Za-z0-9_.]*[\\s/>]|<>|<\\//;
+
+const toolsRequire = TS_TOOLS_NM
+  ? createRequire(path.join(TS_TOOLS_NM, "..", "package.json"))
+  : null;
+
+function isFile(p) {{
+  try {{
+    return fs.existsSync(p) && fs.statSync(p).isFile();
+  }} catch {{
+    return false;
+  }}
+}}
+
+function isDir(p) {{
+  try {{
+    return fs.existsSync(p) && fs.statSync(p).isDirectory();
+  }} catch {{
+    return false;
+  }}
+}}
+
+function probeFile(base) {{
+  if (isFile(base)) return base;
+  for (const ext of EXTS) {{
+    const candidate = base + ext;
+    if (isFile(candidate)) return candidate;
+  }}
+  if (base.endsWith(".js")) {{
+    const stem = base.slice(0, -3);
+    for (const ext of [".ts", ".tsx", ".jsx", ".mjs"]) {{
+      const candidate = stem + ext;
+      if (isFile(candidate)) return candidate;
+    }}
+  }}
+  if (isDir(base)) {{
+    for (const idx of INDEX_FILES) {{
+      const candidate = path.join(base, idx);
+      if (isFile(candidate)) return candidate;
+    }}
+  }}
+  return null;
+}}
+
+let cachedTransformWithOxcPromise = null;
+async function getTransformWithOxc() {{
+  if (!cachedTransformWithOxcPromise) {{
+    cachedTransformWithOxcPromise = import(VITE_ENTRY)
+      .then((mod) => (typeof mod.transformWithOxc === "function" ? mod.transformWithOxc : null))
+      .catch(() => null);
+  }}
+  return cachedTransformWithOxcPromise;
+}}
+
+const blindspecJsxInJsPlugin = {{
+  name: "blindspec-jsx-in-js",
+  enforce: "pre",
+  async transform(code, id) {{
+    const cleanId = id.split("?")[0];
+    if (!cleanId.endsWith(".js")) return null;
+    if (cleanId.includes("/node_modules/") || cleanId.includes("\\\\node_modules\\\\")) return null;
+    if (!JSX_TAG_HINT.test(code)) return null;
+    const transformWithOxc = await getTransformWithOxc();
+    if (!transformWithOxc) return null;
+    const result = await transformWithOxc(code, cleanId, {{
+      lang: "jsx",
+      jsx: {{ runtime: JSX_RUNTIME }},
+    }});
+    return result ? {{ code: result.code, map: result.map }} : null;
+  }},
+}};
+
+const blindspecRelativeFallbackPlugin = {{
+  name: "blindspec-relative-fallback",
+  async resolveId(source, importer, options) {{
+    if (!source || source.startsWith("\\0") || source.startsWith("node:")) return null;
+    const resolved = await this.resolve(source, importer, {{ ...options, skipSelf: true }});
+    if (resolved) return resolved;
+
+    const cleanImporter = importer ? importer.split("?")[0] : "";
+    const isTestImporter = path.basename(cleanImporter).startsWith("__blindspec_test__.test.");
+
+    if (isTestImporter && (source.startsWith("./") || source.startsWith("../"))) {{
+      if (PRIMARY_TARGET_DIR) {{
+        const fromTarget = probeFile(path.resolve(PRIMARY_TARGET_DIR, source));
+        if (fromTarget) return fromTarget;
+      }}
+      const stripped = source.replace(/^(?:\\.\\.\\/)+/, "");
+      const fromRoot = probeFile(path.resolve(REPO_ROOT, stripped));
+      if (fromRoot) return fromRoot;
+    }}
+
+    if (toolsRequire && !source.startsWith(".") && !path.isAbsolute(source)) {{
+      try {{
+        return toolsRequire.resolve(source);
+      }} catch {{
+        const fromTools = probeFile(path.join(TS_TOOLS_NM, source));
+        if (fromTools) return fromTools;
+      }}
+    }}
+
+    return null;
+  }},
+}};
+
+export default {{
+  oxc: {{
+    jsx: {{
+      runtime: JSX_RUNTIME,
+    }},
+  }},
+{define_block}  resolve: {{
+    alias: {alias_block},
+  }},
+  plugins: {plugins_expr},
+{test_block}}};
+"""
     config_path = worktree / "__blindspec_vitest.config.mjs"
-    body = "export default {\n" + "\n".join(parts) + "\n};\n"
-    config_path.write_text(body, encoding="utf-8")
+    config_path.write_text(config_text, encoding="utf-8")
     return config_path
 
 
@@ -1202,14 +1482,16 @@ def _run_typescript_local(
             copied_test = worktree / f"__blindspec_test__{ext}"
             shutil.copyfile(test_file, copied_test)
             target_arg = str(copied_test)
-            if needs_jsx or needs_dom:
-                temp_config = _write_vitest_config(
-                    worktree,
-                    needs_jsx=needs_jsx,
-                    needs_dom=needs_dom,
-                    jsx_mode=jsx_mode,
-                )
-                extra_vitest_args = ["--config", str(temp_config)]
+            temp_config = _write_vitest_config(
+                worktree,
+                needs_jsx=needs_jsx,
+                needs_dom=needs_dom,
+                jsx_mode=jsx_mode,
+                task=task,
+                repo_slug=repo_slug,
+                ts_tools_dir=resolved_tools,
+            )
+            extra_vitest_args = ["--config", str(temp_config)]
 
         if local_vitest.is_file():
             cmd = [str(local_vitest), "run", *extra_vitest_args] + ([target_arg] if target_arg else [])
