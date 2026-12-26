@@ -40,12 +40,35 @@ DEFAULT_MODELS = {
     "gemini": "gemini-3.5-flash-lite",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-sonnet-4-20250514",
+    "openai-compatible": "gpt-4o-mini",
+    "groq": "llama-3.3-70b-versatile",
+    "openrouter": "google/gemini-2.0-flash-001",
+    "deepseek": "deepseek-chat",
 }
 
 DEFAULT_BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com",
+    "openai-compatible": "https://api.openai.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+}
+
+_PROVIDER_ALIASES = {
+    "openai-compat": "openai-compatible",
+    "openai_compatible": "openai-compatible",
+}
+_OPENAI_COMPAT_PROVIDERS = frozenset(
+    {"openai", "openai-compatible", "groq", "openrouter", "deepseek"}
+)
+_OPENAI_COMPAT_ENV = {
+    "openai": ("OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL"),
+    "openai-compatible": ("OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL"),
+    "groq": ("GROQ_API_KEY", "GROQ_MODEL", "GROQ_BASE_URL"),
+    "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_BASE_URL"),
+    "deepseek": ("DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "DEEPSEEK_BASE_URL"),
 }
 
 DEFAULT_GEMINI_MIN_INTERVAL_S = 4.5
@@ -419,19 +442,27 @@ def resolve_llm_config(
     model: str | None = None,
 ) -> LLMConfig:
     """Resolve LLM provider, API key(s), model, and base URL from environment vars."""
-    selected = (provider or os.environ.get("BLINDSPEC_PROVIDER") or "").strip().lower()
+    raw_selected = (provider or os.environ.get("BLINDSPEC_PROVIDER") or "").strip().lower()
+    selected = _PROVIDER_ALIASES.get(raw_selected, raw_selected)
 
     if not selected:
         if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
             selected = "gemini"
         elif os.environ.get("OPENAI_API_KEY"):
             selected = "openai"
+        elif os.environ.get("GROQ_API_KEY"):
+            selected = "groq"
+        elif os.environ.get("OPENROUTER_API_KEY"):
+            selected = "openrouter"
+        elif os.environ.get("DEEPSEEK_API_KEY"):
+            selected = "deepseek"
         elif os.environ.get("ANTHROPIC_API_KEY"):
             selected = "anthropic"
         else:
             raise RuntimeError(
                 "No LLM provider configured. Set BLINDSPEC_PROVIDER and one of: "
-                "GEMINI_API_KEY/GOOGLE_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY."
+                "GEMINI_API_KEY/GOOGLE_API_KEY, OPENAI_API_KEY (with optional OPENAI_BASE_URL), "
+                "GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or ANTHROPIC_API_KEY."
             )
 
     if selected not in DEFAULT_MODELS:
@@ -458,19 +489,25 @@ def resolve_llm_config(
         base_url = (
             os.environ.get("GEMINI_BASE_URL") or DEFAULT_BASE_URLS["gemini"]
         ).rstrip("/")
-    elif selected == "openai":
-        api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    elif selected in _OPENAI_COMPAT_PROVIDERS:
+        key_env, model_env, base_env = _OPENAI_COMPAT_ENV[selected]
+        raw_key = os.environ.get(key_env) or os.environ.get("OPENAI_API_KEY") or ""
+        api_key = raw_key.strip()
         if not api_key:
-            raise RuntimeError("OpenAI provider selected, but OPENAI_API_KEY is not set.")
+            hint = key_env if key_env == "OPENAI_API_KEY" else f"{key_env} / OPENAI_API_KEY"
+            raise RuntimeError(f"Provider {selected!r} selected, but {hint} is not set.")
         api_keys = (api_key,)
         resolved_model = (
             model
+            or os.environ.get(model_env)
             or os.environ.get("OPENAI_MODEL")
             or os.environ.get("BLINDSPEC_MODEL")
-            or DEFAULT_MODELS["openai"]
+            or DEFAULT_MODELS[selected]
         ).strip()
         base_url = (
-            os.environ.get("OPENAI_BASE_URL") or DEFAULT_BASE_URLS["openai"]
+            os.environ.get(base_env)
+            or os.environ.get("OPENAI_BASE_URL")
+            or DEFAULT_BASE_URLS[selected]
         ).rstrip("/")
     else:
         api_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
@@ -616,7 +653,7 @@ def call_llm_with_usage(
         usage = data.get("usageMetadata") or {}
         prompt_tokens = int(usage.get("promptTokenCount", 0))
         completion_tokens = int(usage.get("candidatesTokenCount", 0))
-    elif cfg.provider == "openai":
+    elif cfg.provider in _OPENAI_COMPAT_PROVIDERS:
         url = f"{base_url}/chat/completions"
         payload = {
             "model": cfg.model,

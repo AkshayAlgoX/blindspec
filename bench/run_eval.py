@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -181,6 +182,37 @@ def load_tasks(
     if limit is not None:
         return interleaved[: max(0, limit)]
     return interleaved
+
+
+def shard_tasks(
+    tasks: list[dict[str, Any]],
+    shard_index: int,
+    num_shards: int,
+) -> list[dict[str, Any]]:
+    """Deterministically partition tasks across `num_shards` balancing languages and repos.
+
+    Groups by language (preserving order) and deals round-robin with a running
+    shard cursor so even shard counts (e.g. 10) never collide with 2-language
+    interleaving and total shard sizes differ by at most 1.
+    """
+    if num_shards < 1:
+        raise ValueError(f"--num-shards must be >= 1, got {num_shards}.")
+    if shard_index < 0 or shard_index >= num_shards:
+        raise ValueError(
+            f"--shard-index must satisfy 0 <= shard_index < {num_shards}, got {shard_index}."
+        )
+    by_lang: dict[str, list[dict[str, Any]]] = {}
+    for task in tasks:
+        lang = str(task.get("language") or "unknown").lower()
+        by_lang.setdefault(lang, []).append(task)
+
+    buckets: list[list[dict[str, Any]]] = [[] for _ in range(num_shards)]
+    cursor = 0
+    for lang_tasks in by_lang.values():
+        for task in lang_tasks:
+            buckets[cursor % num_shards].append(task)
+            cursor += 1
+    return buckets[shard_index]
 
 
 def build_prompt_for_condition(
@@ -981,16 +1013,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Comma-separated conditions to evaluate (default: C1,C2,C3,C4_c1,C4_unit,C4_prop).",
     )
     parser.add_argument(
+        "--shard-index",
+        type=int,
+        default=None,
+        help="0-based shard index K (requires --num-shards N, with 0 <= K < N).",
+    )
+    parser.add_argument(
+        "--num-shards",
+        type=int,
+        default=None,
+        help="Total number of parallel shards N to split loaded tasks across.",
+    )
+    parser.add_argument(
         "--model",
         type=str,
         default=None,
-        help="Model ID shared across all 4 conditions (default: 'dry-run' in --dry-run else 'gpt-4o-mini').",
+        help="Model ID shared across all conditions (default: 'dry-run' in --dry-run else provider default).",
     )
     parser.add_argument(
         "--provider",
-        choices=("openai", "anthropic", "gemini"),
+        choices=("gemini", "openai", "anthropic", "openai-compatible", "groq", "openrouter", "deepseek"),
         default=None,
-        help="LLM API provider (auto-detected from env vars if omitted; defaults to openai).",
+        help=(
+            "LLM API provider (gemini, openai, anthropic, or OpenAI-compatible: "
+            "openai-compatible/groq/openrouter/deepseek via OPENAI_BASE_URL or provider *_BASE_URL)."
+        ),
     )
     parser.add_argument(
         "--api-base",
@@ -1106,11 +1153,32 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
 
+    if (args.shard_index is None) != (args.num_shards is None):
+        print(
+            "Error: --shard-index and --num-shards must be specified together.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.shard_index is not None and args.num_shards is not None:
+        if args.num_shards < 1 or args.shard_index < 0 or args.shard_index >= args.num_shards:
+            print(
+                f"Error: invalid shard specification --shard-index {args.shard_index} "
+                f"--num-shards {args.num_shards} (require 0 <= K < N and N >= 1).",
+                file=sys.stderr,
+            )
+            return 2
+
     mode = "dry_run" if args.dry_run else "live"
     provider = args.provider or os.environ.get("BLINDSPEC_PROVIDER", "").strip().lower()
     if not provider:
         if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
             provider = "gemini"
+        elif os.environ.get("GROQ_API_KEY"):
+            provider = "groq"
+        elif os.environ.get("OPENROUTER_API_KEY"):
+            provider = "openrouter"
+        elif os.environ.get("DEEPSEEK_API_KEY"):
+            provider = "deepseek"
         elif os.environ.get("ANTHROPIC_API_KEY"):
             provider = "anthropic"
         else:
@@ -1144,6 +1212,16 @@ def main(argv: list[str] | None = None) -> int:
         limit=args.limit,
         task_ids_file=args.task_ids_file,
     )
+    total_before_shard = len(tasks)
+    if args.shard_index is not None and args.num_shards is not None:
+        tasks = shard_tasks(tasks, args.shard_index, args.num_shards)
+        if not tasks:
+            print(
+                f"Shard {args.shard_index}/{args.num_shards} received 0 of {total_before_shard} tasks; "
+                "writing empty summary and exiting cleanly."
+            )
+            write_summary_csv(args.summary_csv, [], conditions, mode=mode, model=model)
+            return 0
     if not tasks:
         print("Error: no tasks loaded.", file=sys.stderr)
         return 1
@@ -1159,9 +1237,14 @@ def main(argv: list[str] | None = None) -> int:
                 if p.exists():
                     p.unlink()
 
+    shard_label = (
+        f", shard={args.shard_index}/{args.num_shards} ({len(tasks)}/{total_before_shard})"
+        if args.shard_index is not None and args.num_shards is not None
+        else ""
+    )
     print(
-        f"Running BlindSpec eval: mode={mode}, model={model}, tasks={len(tasks)}, "
-        f"languages={languages}, conditions={conditions}"
+        f"Running BlindSpec eval: mode={mode}, provider={provider}, model={model}, tasks={len(tasks)}"
+        f"{shard_label}, languages={languages}, conditions={conditions}"
     )
 
     for task in tasks:
@@ -1506,13 +1589,17 @@ def main(argv: list[str] | None = None) -> int:
             )
 
             log_record = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
                 "instance_id": iid,
                 "repo": task["repo"],
                 "language": lang,
                 "condition": cond,
                 "condition_label": CONDITION_LABELS[cond],
                 "mode": mode,
+                "provider": provider,
                 "model": model,
+                "shard_index": args.shard_index,
+                "num_shards": args.num_shards,
                 "eval_status": eval_status,
                 "error": error_msg,
                 "is_blind": is_blind,

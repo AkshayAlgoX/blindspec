@@ -92,12 +92,17 @@ def repo_cache_path(repo_slug: str, cache_dir: Path = DEFAULT_CACHE_DIR) -> Path
 
 
 def resolve_repo_python(repo_slug: str, cache_dir: Path = DEFAULT_CACHE_DIR) -> str:
-    """Use an isolated per-repo venv under `cache_dir/envs/<owner>__<repo>` if present."""
+    """Use an isolated per-repo venv or conda env under `cache_dir` if present."""
     safe_name = repo_slug.strip().replace("/", "__").replace("\\", "__")
-    env_dir = cache_dir / "envs" / safe_name
-    candidate = env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if candidate.is_file():
-        return str(candidate)
+    for base in (cache_dir / "envs" / safe_name, cache_dir / "conda_envs" / safe_name):
+        candidates = (
+            (base / "Scripts" / "python.exe", base / "python.exe")
+            if os.name == "nt"
+            else (base / "bin" / "python", base / "bin" / "python3")
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
     return sys.executable
 
 
@@ -212,26 +217,150 @@ def checkout_task_worktree(
         _safe_rmtree(tmp_root)
 
 
-def _find_swebench_docker_image(instance_id: str) -> str | None:
-    docker_bin = shutil.which("docker")
+def swebench_image_candidates(instance_id: str) -> list[str]:
+    """Return official SWE-bench Docker image tags (handles `_1776_` Hub naming and raw IDs)."""
+    iid_lower = instance_id.strip().lower()
+    if not iid_lower:
+        return []
+    iid_1776 = iid_lower.replace("__", "_1776_")
+    candidates: list[str] = []
+    if iid_1776 != iid_lower:
+        candidates.extend(
+            [
+                f"swebench/sweb.eval.x86_64.{iid_1776}:latest",
+                f"swebench/sweb.eval.x86_64.{iid_1776}:v1",
+                f"swebench/sweb.eval.arm64.{iid_1776}:latest",
+            ]
+        )
+    candidates.extend(
+        [
+            f"swebench/sweb.eval.x86_64.{iid_lower}:latest",
+            f"sweb.eval.x86_64.{iid_lower}:latest",
+            f"swebench/sweb.eval.arm64.{iid_lower}:latest",
+        ]
+    )
+    return list(dict.fromkeys(candidates))
+
+
+def fallback_python_image_for_task(
+    task: dict[str, Any],
+    override: str | None = None,
+) -> str:
+    """Choose a fallback Docker Python 3.8-3.11 image matching repo/version heuristics."""
+    explicit = (override or os.environ.get("BLINDSPEC_FALLBACK_PYTHON_IMAGE") or "").strip()
+    if explicit:
+        return explicit
+
+    repo = str(task.get("repo") or "").strip().lower()
+    raw_ver = str(task.get("version") or "").strip()
+    ver_match = re.match(r"^(\d+)(?:\.(\d+))?", raw_ver)
+    major = int(ver_match.group(1)) if ver_match else 0
+    minor = int(ver_match.group(2) or 0) if ver_match else 0
+    ver_tuple = (major, minor)
+
+    py_ver = "3.10"
+    if repo == "django/django":
+        if ver_tuple and ver_tuple < (3, 2):
+            py_ver = "3.8"
+        elif ver_tuple == (3, 2):
+            py_ver = "3.9"
+        elif ver_tuple >= (4, 2):
+            py_ver = "3.11"
+        else:
+            py_ver = "3.10"
+    elif repo == "scikit-learn/scikit-learn":
+        py_ver = "3.8" if (not ver_tuple or ver_tuple <= (0, 22)) else "3.10"
+    elif repo == "matplotlib/matplotlib":
+        if ver_tuple and ver_tuple < (3, 3):
+            py_ver = "3.8"
+        elif ver_tuple < (3, 6):
+            py_ver = "3.9"
+        else:
+            py_ver = "3.10"
+    elif repo == "sphinx-doc/sphinx":
+        if ver_tuple and ver_tuple < (4, 0):
+            py_ver = "3.8"
+        elif ver_tuple < (6, 0):
+            py_ver = "3.9"
+        else:
+            py_ver = "3.11"
+    elif repo == "sympy/sympy":
+        py_ver = "3.8" if (ver_tuple and ver_tuple < (1, 8)) else "3.9"
+    elif repo in {"pydata/xarray", "psf/requests", "pytest-dev/pytest"}:
+        py_ver = "3.8"
+    elif repo == "pylint-dev/pylint":
+        py_ver = "3.9"
+    elif repo in {"astropy/astropy", "mwaskom/seaborn"}:
+        py_ver = "3.10"
+    elif repo == "pallets/flask":
+        py_ver = "3.11"
+
+    return f"python:{py_ver}-slim"
+
+
+def _docker_available(docker_bin: str | None) -> bool:
     if not docker_bin:
-        return None
+        return False
     try:
         info = _run_cmd([docker_bin, "info"], timeout=5.0)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    if info.returncode != 0:
-        return None
+        return False
+    return info.returncode == 0
 
-    iid_lower = instance_id.lower()
-    candidates = [
-        f"swebench/sweb.eval.x86_64.{iid_lower}:latest",
-        f"sweb.eval.x86_64.{iid_lower}:latest",
-        f"swebench/sweb.eval.arm64.{iid_lower}:latest",
-    ]
+
+def _prune_swebench_docker_images(docker_bin: str, keep_images: set[str]) -> None:
+    """Remove stale pulled SWE-bench images not in `keep_images` to conserve runner disk."""
+    try:
+        listing = _run_cmd(
+            [docker_bin, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
+            timeout=15.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if listing.returncode != 0:
+        return
+    for line in listing.stdout.splitlines():
+        tag = line.strip()
+        if not tag or tag in keep_images:
+            continue
+        if tag.startswith(("swebench/sweb.eval.", "sweb.eval.")):
+            try:
+                _run_cmd([docker_bin, "image", "rm", "-f", tag], timeout=60.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def _find_swebench_docker_image(
+    instance_id: str,
+    *,
+    pull: bool = False,
+    prune_others: bool = False,
+    pull_timeout: float = 300.0,
+) -> str | None:
+    docker_bin = shutil.which("docker")
+    if not _docker_available(docker_bin):
+        return None
+    assert docker_bin is not None
+
+    candidates = swebench_image_candidates(instance_id)
     for image in candidates:
         probe = _run_cmd([docker_bin, "image", "inspect", image], timeout=10.0)
         if probe.returncode == 0:
+            return image
+
+    if not pull:
+        return None
+
+    if prune_others:
+        _prune_swebench_docker_images(docker_bin, set(candidates))
+
+    pull_candidates = [img for img in candidates if ".x86_64." in img]
+    for image in pull_candidates:
+        try:
+            pulled = _run_cmd([docker_bin, "pull", image], timeout=pull_timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if pulled.returncode == 0:
             return image
     return None
 
@@ -343,37 +472,272 @@ def _classify_pytest_exit(returncode: int, stdout: str, stderr: str) -> str:
     return "error"
 
 
+_SWEBENCH_CONTAINER_SCRIPT = r"""set -u
+if [ -f /opt/miniconda3/etc/profile.d/conda.sh ]; then
+  . /opt/miniconda3/etc/profile.d/conda.sh
+  conda activate testbed >/dev/null 2>&1 || true
+fi
+if [ -d /opt/miniconda3/envs/testbed/bin ]; then
+  export PATH="/opt/miniconda3/envs/testbed/bin:$PATH"
+fi
+PYBIN="$(command -v python || command -v python3 || true)"
+if [ -z "$PYBIN" ]; then
+  echo "No python executable found in SWE-bench container" >&2
+  exit 2
+fi
+cd /testbed || exit 2
+if [ -n "${BS_BASE_COMMIT:-}" ] && [ -d .git ]; then
+  CUR="$(git rev-parse HEAD 2>/dev/null || true)"
+  if [ "$CUR" != "$BS_BASE_COMMIT" ]; then
+    git checkout -f "$BS_BASE_COMMIT" >/dev/null 2>&1 || true
+  fi
+  git checkout -- . >/dev/null 2>&1 || true
+fi
+if [ "${BS_SIDE:-buggy}" = "fixed" ] && [ -f /tmp/blindspec_gold.patch ]; then
+  git apply --whitespace=nowarn /tmp/blindspec_gold.patch || exit 2
+fi
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONIOENCODING=utf-8
+if [ -d /testbed/src ]; then
+  export PYTHONPATH="/testbed:/testbed/src:${PYTHONPATH:-}"
+else
+  export PYTHONPATH="/testbed:${PYTHONPATH:-}"
+fi
+if [ "${BS_IS_PATCH:-0}" = "1" ]; then
+  git apply --whitespace=nowarn /tmp/blindspec_test.patch || exit 2
+  if [ "${BS_REPO:-}" = "django/django" ] && [ -f tests/runtests.py ]; then
+    exec "$PYBIN" tests/runtests.py --parallel 1 --verbosity 1 "$@"
+  fi
+  exec "$PYBIN" -m pytest -q --tb=short -o addopts= -p no:cacheprovider "$@"
+fi
+mkdir -p /tmp/bs_pytest
+TEST_DEST="/tmp/bs_pytest/${BS_TEST_BASENAME:-blindspec_test.py}"
+cp /tmp/blindspec_test.py "$TEST_DEST"
+if [ -f /tmp/bs_conftest.py ]; then
+  cp /tmp/bs_conftest.py /tmp/bs_pytest/conftest.py
+fi
+export HYPOTHESIS_DATABASE_DIRECTORY=/tmp/bs_pytest/.hypothesis
+if grep -q "hypothesis" "$TEST_DEST" 2>/dev/null; then
+  if ! "$PYBIN" -c "import hypothesis" >/dev/null 2>&1; then
+    if [ -d /tmp/bs_wheelhouse ]; then
+      "$PYBIN" -m pip install -q --no-index --find-links=/tmp/bs_wheelhouse --target=/tmp/bs_pydeps hypothesis >/dev/null 2>&1 || true
+    else
+      "$PYBIN" -m pip install -q --no-cache-dir --target=/tmp/bs_pydeps hypothesis >/dev/null 2>&1 || true
+    fi
+    export PYTHONPATH="/tmp/bs_pydeps:${PYTHONPATH:-}"
+  fi
+fi
+exec "$PYBIN" -m pytest -q --tb=short -o addopts= -p no:cacheprovider "$TEST_DEST"
+"""
+
+_FALLBACK_DOCKER_SCRIPT = r"""set -u
+PYBIN="$(command -v python || command -v python3 || true)"
+if [ -z "$PYBIN" ]; then
+  echo "No python executable found in fallback Docker image" >&2
+  exit 2
+fi
+cd /testbed || exit 2
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONIOENCODING=utf-8
+mkdir -p /tmp/bs_deps /tmp/bs_pytest
+if [ -d /testbed/src ]; then
+  export PYTHONPATH="/deps:/tmp/bs_deps:/testbed:/testbed/src:${PYTHONPATH:-}"
+else
+  export PYTHONPATH="/deps:/tmp/bs_deps:/testbed:${PYTHONPATH:-}"
+fi
+if ! "$PYBIN" -c "import pytest" >/dev/null 2>&1; then
+  if [ -d /tmp/bs_wheelhouse ]; then
+    "$PYBIN" -m pip install -q --no-index --find-links=/tmp/bs_wheelhouse --target=/deps pytest hypothesis >/dev/null 2>&1 || true
+  else
+    "$PYBIN" -m pip install -q --no-cache-dir --target=/deps pytest hypothesis >/dev/null 2>&1 || true
+  fi
+fi
+if [ "${BS_IS_PATCH:-0}" = "1" ]; then
+  if [ "${BS_REPO:-}" = "django/django" ] && [ -f tests/runtests.py ]; then
+    exec "$PYBIN" tests/runtests.py --parallel 1 --verbosity 1 "$@"
+  fi
+  exec "$PYBIN" -m pytest -q --tb=short -o addopts= -p no:cacheprovider "$@"
+fi
+TEST_DEST="/tmp/bs_pytest/${BS_TEST_BASENAME:-blindspec_test.py}"
+cp /tmp/blindspec_test.py "$TEST_DEST"
+if [ -f /tmp/bs_conftest.py ]; then
+  cp /tmp/bs_conftest.py /tmp/bs_pytest/conftest.py
+fi
+export HYPOTHESIS_DATABASE_DIRECTORY=/tmp/bs_pytest/.hypothesis
+if grep -q "hypothesis" "$TEST_DEST" 2>/dev/null; then
+  if ! "$PYBIN" -c "import hypothesis" >/dev/null 2>&1; then
+    "$PYBIN" -m pip install -q --no-cache-dir --target=/deps hypothesis >/dev/null 2>&1 || true
+  fi
+fi
+exec "$PYBIN" -m pytest -q --tb=short -o addopts= -p no:cacheprovider "$TEST_DEST"
+"""
+
+
+def _build_swebench_docker_cmd(
+    docker_bin: str,
+    image: str,
+    test_file: Path,
+    task: dict[str, Any],
+    *,
+    side: str,
+    is_patch: bool,
+    targets: list[str],
+    gold_patch_file: Path | None = None,
+    conftest_file: Path | None = None,
+    wheelhouse_dir: Path | None = None,
+) -> list[str]:
+    """Build `docker run` command for an official SWE-bench image without clobbering /testbed."""
+    mount_path = "/tmp/blindspec_test.patch" if is_patch else "/tmp/blindspec_test.py"
+    mounts = ["-v", f"{test_file}:{mount_path}:ro"]
+    if side == "fixed" and gold_patch_file is not None and gold_patch_file.is_file():
+        mounts.extend(["-v", f"{gold_patch_file}:/tmp/blindspec_gold.patch:ro"])
+    if conftest_file is not None and conftest_file.is_file():
+        mounts.extend(["-v", f"{conftest_file}:/tmp/bs_conftest.py:ro"])
+    if wheelhouse_dir is not None and wheelhouse_dir.is_dir():
+        mounts.extend(["-v", f"{wheelhouse_dir}:/tmp/bs_wheelhouse:ro"])
+
+    env_args = [
+        "-e", f"BS_BASE_COMMIT={task.get('base_commit') or ''}",
+        "-e", f"BS_SIDE={side}",
+        "-e", f"BS_REPO={task.get('repo') or ''}",
+        "-e", f"BS_IS_PATCH={'1' if is_patch else '0'}",
+        "-e", f"BS_TEST_BASENAME={test_file.name}",
+    ]
+    return [
+        docker_bin,
+        "run",
+        "--rm",
+        *env_args,
+        *mounts,
+        image,
+        "bash",
+        "-lc",
+        _SWEBENCH_CONTAINER_SCRIPT,
+        "--",
+        *targets,
+    ]
+
+
 def _run_python_in_docker(
     image: str,
     worktree: Path,
     test_file: Path,
     *,
+    task: dict[str, Any] | None = None,
+    side: str = "buggy",
     is_patch: bool,
     targets: list[str],
     timeout: float,
 ) -> tuple[str, str, str]:
     docker_bin = shutil.which("docker")
     assert docker_bin is not None
-    if is_patch:
-        pytest_args = ["pytest", "-q", "-o", "addopts=", "-p", "no:cacheprovider", *targets]
-        mount_args = ["-v", f"{worktree}:/testbed"]
-    else:
-        pytest_args = [
-            "pytest",
-            "-q",
-            "-o",
-            "addopts=",
-            "-p",
-            "no:cacheprovider",
-            "/tmp/blindspec_test.py",
-        ]
-        mount_args = ["-v", f"{worktree}:/testbed", "-v", f"{test_file}:/tmp/blindspec_test.py:ro"]
+    task_data = task or {}
+    repo_slug = str(task_data.get("repo") or "")
+    patch_text = str(task_data.get("patch") or "")
+    raw_wheelhouse = (os.environ.get("BLINDSPEC_HYPOTHESIS_WHEEL_DIR") or "").strip()
+    wheelhouse_dir = Path(raw_wheelhouse) if raw_wheelhouse else None
 
-    cmd = [docker_bin, "run", "--rm", "-w", "/testbed", *mount_args, image, *pytest_args]
-    try:
-        proc = _run_cmd(cmd, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        return "error", str(exc.stdout or ""), f"Docker pytest timed out after {timeout:.1f}s"
+    with tempfile.TemporaryDirectory(prefix="blindspec_dkr_") as tmpdir:
+        tmp_path = Path(tmpdir)
+        gold_patch_file: Path | None = None
+        if side == "fixed" and patch_text.strip():
+            gold_patch_file = tmp_path / "gold.patch"
+            gold_patch_file.write_text(patch_text, encoding="utf-8")
+        conftest_file: Path | None = None
+        if not is_patch and repo_slug == "django/django":
+            conftest_file = tmp_path / "conftest.py"
+            conftest_file.write_text(_DJANGO_BOOTSTRAP_CONFTEST, encoding="utf-8")
+
+        cmd = _build_swebench_docker_cmd(
+            docker_bin,
+            image,
+            test_file,
+            task_data,
+            side=side,
+            is_patch=is_patch,
+            targets=targets,
+            gold_patch_file=gold_patch_file,
+            conftest_file=conftest_file,
+            wheelhouse_dir=wheelhouse_dir,
+        )
+        try:
+            proc = _run_cmd(cmd, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            return "error", str(exc.stdout or ""), f"Docker pytest timed out after {timeout:.1f}s"
+    return _classify_pytest_exit(proc.returncode, proc.stdout, proc.stderr), proc.stdout, proc.stderr
+
+
+def _run_python_in_fallback_docker(
+    image: str,
+    worktree: Path,
+    task: dict[str, Any],
+    test_file: Path,
+    *,
+    cache_dir: Path,
+    is_patch: bool,
+    timeout: float,
+) -> tuple[str, str, str]:
+    docker_bin = shutil.which("docker")
+    if not _docker_available(docker_bin):
+        return "error", "", "Docker is not available for fallback Python container execution."
+    assert docker_bin is not None
+
+    repo_slug = str(task.get("repo") or "").strip()
+    safe_name = repo_slug.replace("/", "__").replace("\\", "__") or "default"
+    deps_dir = cache_dir / "docker_py_deps" / safe_name
+    deps_dir.mkdir(parents=True, exist_ok=True)
+    raw_wheelhouse = (os.environ.get("BLINDSPEC_HYPOTHESIS_WHEEL_DIR") or "").strip()
+    wheelhouse_dir = Path(raw_wheelhouse) if raw_wheelhouse else None
+
+    with tempfile.TemporaryDirectory(prefix="blindspec_fb_") as tmpdir:
+        tmp_path = Path(tmpdir)
+        targets: list[str] = []
+        if is_patch:
+            patch_text = test_file.read_text(encoding="utf-8")
+            patch_files = _extract_patch_files(patch_text)
+            apply_proc = _run_cmd(
+                ["git", "apply", "--whitespace=nowarn", str(test_file)],
+                cwd=worktree,
+                timeout=30.0,
+            )
+            if apply_proc.returncode != 0:
+                return "error", apply_proc.stdout, f"Failed to apply test_patch: {apply_proc.stderr.strip()}"
+            if repo_slug == "django/django" and (worktree / "tests" / "runtests.py").is_file():
+                targets = _resolve_django_labels(task, patch_files)
+            else:
+                targets = _resolve_pytest_targets(task, patch_files, worktree)
+
+        mounts = [
+            "-v", f"{worktree}:/testbed",
+            "-v", f"{deps_dir}:/deps",
+            "-v", f"{test_file}:{'/tmp/blindspec_test.patch' if is_patch else '/tmp/blindspec_test.py'}:ro",
+        ]
+        if not is_patch and (repo_slug == "django/django" or (worktree / "django" / "conf").is_dir()):
+            conftest_file = tmp_path / "conftest.py"
+            conftest_file.write_text(_DJANGO_BOOTSTRAP_CONFTEST, encoding="utf-8")
+            mounts.extend(["-v", f"{conftest_file}:/tmp/bs_conftest.py:ro"])
+        if wheelhouse_dir is not None and wheelhouse_dir.is_dir():
+            mounts.extend(["-v", f"{wheelhouse_dir}:/tmp/bs_wheelhouse:ro"])
+
+        cmd = [
+            docker_bin,
+            "run",
+            "--rm",
+            "-e", f"BS_REPO={repo_slug}",
+            "-e", f"BS_IS_PATCH={'1' if is_patch else '0'}",
+            "-e", f"BS_TEST_BASENAME={test_file.name}",
+            *mounts,
+            image,
+            "sh",
+            "-c",
+            _FALLBACK_DOCKER_SCRIPT,
+            "--",
+            *targets,
+        ]
+        try:
+            proc = _run_cmd(cmd, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            return "error", str(exc.stdout or ""), f"Fallback Docker pytest timed out after {timeout:.1f}s"
     return _classify_pytest_exit(proc.returncode, proc.stdout, proc.stderr), proc.stdout, proc.stderr
 
 
@@ -542,15 +906,54 @@ def _run_typescript_local(
     worktree: Path,
     test_file: Path,
     *,
+    repo_slug: str = "",
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    ts_tools_dir: Path | None = None,
     is_patch: bool,
     timeout: float,
 ) -> tuple[str, str, str]:
     npx_bin = shutil.which("npx")
     npm_bin = shutil.which("npm")
-    local_vitest = worktree / "node_modules" / ".bin" / ("vitest.cmd" if os.name == "nt" else "vitest")
+    bin_name = "vitest.cmd" if os.name == "nt" else "vitest"
+    local_vitest = worktree / "node_modules" / ".bin" / bin_name
 
+    resolved_tools = ts_tools_dir
+    if resolved_tools is None:
+        env_tools = (os.environ.get("BLINDSPEC_TS_TOOLS_DIR") or "").strip()
+        if env_tools:
+            resolved_tools = Path(env_tools)
+        elif (cache_dir / "ts_tools").is_dir():
+            resolved_tools = cache_dir / "ts_tools"
+
+    tools_vitest = (
+        resolved_tools / "node_modules" / ".bin" / bin_name
+        if resolved_tools is not None
+        else None
+    )
+
+    env = os.environ.copy()
+    if resolved_tools is not None and (resolved_tools / "node_modules").is_dir():
+        tools_nm = str((resolved_tools / "node_modules").resolve())
+        existing_np = env.get("NODE_PATH", "")
+        env["NODE_PATH"] = f"{tools_nm}{os.pathsep}{existing_np}" if existing_np else tools_nm
+        tools_bin = str((resolved_tools / "node_modules" / ".bin").resolve())
+        env["PATH"] = f"{tools_bin}{os.pathsep}{env.get('PATH', '')}"
+
+    safe_name = repo_slug.strip().replace("/", "__").replace("\\", "__")
+    cached_nm = (
+        cache_dir / "ts_node_modules" / safe_name / "node_modules" if safe_name else None
+    )
+    linked_nm: Path | None = None
     copied_test: Path | None = None
     try:
+        wt_nm = worktree / "node_modules"
+        if cached_nm is not None and cached_nm.is_dir() and not wt_nm.exists():
+            try:
+                wt_nm.symlink_to(cached_nm, target_is_directory=True)
+                linked_nm = wt_nm
+            except OSError:
+                linked_nm = None
+
         if is_patch:
             apply_proc = _run_cmd(
                 ["git", "apply", "--whitespace=nowarn", str(test_file)],
@@ -568,6 +971,8 @@ def _run_typescript_local(
 
         if local_vitest.is_file():
             cmd = [str(local_vitest), "run"] + ([target_arg] if target_arg else [])
+        elif tools_vitest is not None and tools_vitest.is_file():
+            cmd = [str(tools_vitest), "run"] + ([target_arg] if target_arg else [])
         elif npx_bin:
             cmd = [npx_bin, "--no-install", "vitest", "run"] + ([target_arg] if target_arg else [])
         elif npm_bin:
@@ -576,7 +981,7 @@ def _run_typescript_local(
             return "error", "", "Neither vitest, npx, nor npm is available on PATH."
 
         try:
-            proc = _run_cmd(cmd, cwd=worktree, timeout=timeout)
+            proc = _run_cmd(cmd, cwd=worktree, env=env, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             return "error", str(exc.stdout or ""), f"TypeScript test run timed out after {timeout:.1f}s"
 
@@ -599,6 +1004,8 @@ def _run_typescript_local(
     finally:
         if copied_test is not None and copied_test.exists():
             copied_test.unlink()
+        if linked_nm is not None and linked_nm.is_symlink():
+            linked_nm.unlink()
 
 
 def run_task(
@@ -611,6 +1018,11 @@ def run_task(
     python_exe: str | None = None,
     timeout: float | None = None,
     use_docker: bool = True,
+    pull_docker: bool = False,
+    prune_docker: bool = False,
+    fallback_docker: bool = False,
+    docker_python_image: str | None = None,
+    ts_tools_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Execute `test_file` against `task` on `side` ('buggy'|'fixed') and return structured result."""
     t0 = time.perf_counter()
@@ -649,62 +1061,95 @@ def run_task(
     is_patch = _is_unified_diff_file(test_file)
 
     try:
-        bare_repo = ensure_cached_repo(repo_slug, base_commit, cache_dir=cache_dir)
-        with checkout_task_worktree(bare_repo, base_commit, patch=patch, side=side) as worktree:
-            if lang == "python":
-                docker_image = _find_swebench_docker_image(instance_id) if (use_docker and instance_id) else None
-                if docker_image is not None:
-                    patch_files = _extract_patch_files(test_file.read_text(encoding="utf-8")) if is_patch else []
-                    if is_patch:
-                        apply_proc = _run_cmd(
-                            ["git", "apply", "--whitespace=nowarn", str(test_file)],
-                            cwd=worktree,
-                            timeout=30.0,
+        docker_image: str | None = None
+        if lang == "python" and use_docker and instance_id:
+            docker_image = _find_swebench_docker_image(
+                instance_id,
+                pull=pull_docker,
+                prune_others=prune_docker,
+            )
+
+        if lang == "python" and docker_image is not None:
+            # Official SWE-bench image already carries /testbed + compiled C extensions.
+            if is_patch:
+                bare_repo = ensure_cached_repo(repo_slug, base_commit, cache_dir=cache_dir)
+                with checkout_task_worktree(bare_repo, base_commit, patch=patch, side=side) as worktree:
+                    patch_files = _extract_patch_files(test_file.read_text(encoding="utf-8"))
+                    apply_proc = _run_cmd(
+                        ["git", "apply", "--whitespace=nowarn", str(test_file)],
+                        cwd=worktree,
+                        timeout=30.0,
+                    )
+                    if apply_proc.returncode != 0:
+                        status, out, err = (
+                            "error",
+                            apply_proc.stdout,
+                            f"Failed to apply test_patch: {apply_proc.stderr.strip()}",
                         )
-                        if apply_proc.returncode != 0:
-                            status, out, err = (
-                                "error",
-                                apply_proc.stdout,
-                                f"Failed to apply test_patch: {apply_proc.stderr.strip()}",
-                            )
-                        else:
-                            targets = _resolve_pytest_targets(task, patch_files, worktree)
-                            status, out, err = _run_python_in_docker(
-                                docker_image,
-                                worktree,
-                                test_file,
-                                is_patch=True,
-                                targets=targets,
-                                timeout=effective_timeout,
-                            )
                     else:
+                        targets = (
+                            _resolve_django_labels(task, patch_files)
+                            if repo_slug == "django/django"
+                            else _resolve_pytest_targets(task, patch_files, worktree)
+                        )
                         status, out, err = _run_python_in_docker(
                             docker_image,
                             worktree,
                             test_file,
-                            is_patch=False,
-                            targets=[],
+                            task=task,
+                            side=side,
+                            is_patch=True,
+                            targets=targets,
                             timeout=effective_timeout,
                         )
-                else:
-                    effective_py = python_exe or resolve_repo_python(repo_slug, cache_dir=cache_dir)
-                    status, out, err = _run_python_local(
-                        effective_py,
+            else:
+                status, out, err = _run_python_in_docker(
+                    docker_image,
+                    Path("."),
+                    test_file,
+                    task=task,
+                    side=side,
+                    is_patch=False,
+                    targets=[],
+                    timeout=effective_timeout,
+                )
+        else:
+            bare_repo = ensure_cached_repo(repo_slug, base_commit, cache_dir=cache_dir)
+            with checkout_task_worktree(bare_repo, base_commit, patch=patch, side=side) as worktree:
+                if lang == "python":
+                    if use_docker and (fallback_docker or docker_python_image):
+                        fb_image = fallback_python_image_for_task(task, override=docker_python_image)
+                        status, out, err = _run_python_in_fallback_docker(
+                            fb_image,
+                            worktree,
+                            task,
+                            test_file,
+                            cache_dir=cache_dir,
+                            is_patch=is_patch,
+                            timeout=effective_timeout,
+                        )
+                    else:
+                        effective_py = python_exe or resolve_repo_python(repo_slug, cache_dir=cache_dir)
+                        status, out, err = _run_python_local(
+                            effective_py,
+                            worktree,
+                            task,
+                            test_file,
+                            is_patch=is_patch,
+                            timeout=effective_timeout,
+                        )
+                elif lang == "typescript":
+                    status, out, err = _run_typescript_local(
                         worktree,
-                        task,
                         test_file,
+                        repo_slug=repo_slug,
+                        cache_dir=cache_dir,
+                        ts_tools_dir=ts_tools_dir,
                         is_patch=is_patch,
                         timeout=effective_timeout,
                     )
-            elif lang == "typescript":
-                status, out, err = _run_typescript_local(
-                    worktree,
-                    test_file,
-                    is_patch=is_patch,
-                    timeout=effective_timeout,
-                )
-            else:
-                status, out, err = "error", "", f"Unsupported language: {lang!r}"
+                else:
+                    status, out, err = "error", "", f"Unsupported language: {lang!r}"
     except Exception as exc:
         return {
             "status": "error",
@@ -746,7 +1191,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--python-exe", default=None, help="Python executable for local pytest runs.")
     parser.add_argument("--timeout", type=float, default=None, help="Override execution timeout in seconds.")
     parser.add_argument("--no-docker", action="store_true", help="Force local subprocess even if Docker is present.")
+    parser.add_argument(
+        "--pull-docker",
+        action="store_true",
+        help="Pull official SWE-bench Docker images if missing locally (or BLINDSPEC_PULL_DOCKER=1).",
+    )
+    parser.add_argument(
+        "--prune-docker",
+        action="store_true",
+        help="Prune stale SWE-bench Docker images before pulling (or BLINDSPEC_PRUNE_DOCKER=1).",
+    )
+    parser.add_argument(
+        "--fallback-docker",
+        action="store_true",
+        help="Use python:3.8-3.11-slim Docker fallback if no SWE-bench image is found (or BLINDSPEC_FALLBACK_DOCKER=1).",
+    )
+    parser.add_argument(
+        "--docker-python-image",
+        default=None,
+        help="Override fallback Docker Python image (or BLINDSPEC_FALLBACK_PYTHON_IMAGE).",
+    )
+    parser.add_argument(
+        "--ts-tools-dir",
+        type=Path,
+        default=None,
+        help="Directory containing shared node_modules (vitest, fast-check) (or BLINDSPEC_TS_TOOLS_DIR).",
+    )
     return parser.parse_args(argv)
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -772,6 +1247,11 @@ def main(argv: list[str] | None = None) -> int:
         python_exe=args.python_exe,
         timeout=args.timeout,
         use_docker=not args.no_docker,
+        pull_docker=args.pull_docker or _env_truthy("BLINDSPEC_PULL_DOCKER"),
+        prune_docker=args.prune_docker or _env_truthy("BLINDSPEC_PRUNE_DOCKER"),
+        fallback_docker=args.fallback_docker or _env_truthy("BLINDSPEC_FALLBACK_DOCKER"),
+        docker_python_image=args.docker_python_image,
+        ts_tools_dir=args.ts_tools_dir.resolve() if args.ts_tools_dir is not None else None,
     )
     sys.stdout.write(json.dumps(result) + "\n")
     return _exit_code_for_status(str(result["status"]))

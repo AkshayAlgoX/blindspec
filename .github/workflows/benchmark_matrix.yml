@@ -1,0 +1,446 @@
+name: BlindSpec Benchmark Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "LLM provider (gemini, openai, openai-compatible, groq, openrouter, deepseek, anthropic)"
+        type: choice
+        default: gemini
+        options:
+          - gemini
+          - openai
+          - openai-compatible
+          - groq
+          - openrouter
+          - deepseek
+          - anthropic
+      model:
+        description: "Model ID (e.g. gemini-3.5-flash-lite, gpt-4o-mini, llama-3.3-70b-versatile, deepseek-chat)"
+        type: string
+        default: gemini-3.5-flash-lite
+      openai_base_url:
+        description: "Optional OPENAI_BASE_URL for OpenAI-compatible endpoints (Groq/OpenRouter/DeepSeek/vLLM)"
+        type: string
+        default: ""
+      num_shards:
+        description: "Parallel shards per language (5 => 10 jobs total, 10 => 20 jobs total)"
+        type: choice
+        default: "5"
+        options:
+          - "5"
+          - "10"
+      languages:
+        description: "Which benchmark slices to run"
+        type: choice
+        default: both
+        options:
+          - both
+          - python
+          - typescript
+      conditions:
+        description: "Comma-separated evaluation conditions"
+        type: string
+        default: C1,C2,C3,C4_c1,C4_unit,C4_prop
+      dry_run:
+        description: "Validate masking, sharding, schema, and merging without LLM/sandbox calls"
+        type: boolean
+        default: false
+      use_docker:
+        description: "Use official SWE-bench Docker images for Python tasks"
+        type: boolean
+        default: true
+      pull_docker:
+        description: "Pull missing official SWE-bench Docker images from Docker Hub"
+        type: boolean
+        default: true
+      fallback_docker:
+        description: "Fallback to python:3.8-3.11-slim Docker container when no SWE-bench image exists"
+        type: boolean
+        default: true
+      input_price_per_1m:
+        description: "Optional USD per 1M prompt tokens override"
+        type: string
+        default: ""
+      output_price_per_1m:
+        description: "Optional USD per 1M completion tokens override"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blindspec-benchmark-matrix-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  prepare:
+    name: Prepare Slices & Shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.matrix.outputs.shards }}
+      run_python: ${{ steps.matrix.outputs.run_python }}
+      run_typescript: ${{ steps.matrix.outputs.run_typescript }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute shard matrix
+        id: matrix
+        env:
+          INPUT_NUM_SHARDS: ${{ inputs.num_shards }}
+          INPUT_LANGUAGES: ${{ inputs.languages }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          n = int(os.environ["INPUT_NUM_SHARDS"])
+          langs = os.environ["INPUT_LANGUAGES"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"shards={json.dumps(list(range(n)))}\n")
+              fh.write(f"run_python={'true' if langs in ('both', 'python') else 'false'}\n")
+              fh.write(f"run_typescript={'true' if langs in ('both', 'typescript') else 'false'}\n")
+          PY
+
+      - name: Restore cached dataset slices
+        id: cache-slices
+        uses: actions/cache@v4
+        with:
+          path: |
+            bench/data/python_slice.jsonl
+            bench/data/typescript_slice.jsonl
+          key: blindspec-slices-${{ hashFiles('bench/data/manifest.json') }}
+
+      - name: Download missing dataset slices once
+        if: steps.cache-slices.outputs.cache-hit != 'true'
+        env:
+          INPUT_LANGUAGES: ${{ inputs.languages }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyarrow
+          mkdir -p .bench_slices_tmp bench/data
+          python3 bench/download_data.py \
+            --output-dir .bench_slices_tmp \
+            --python-n 50 \
+            --ts-n 50 \
+            --seed 42
+          if [ -f .bench_slices_tmp/python_slice.jsonl ]; then
+            cp .bench_slices_tmp/python_slice.jsonl bench/data/python_slice.jsonl
+          fi
+          if [ -f .bench_slices_tmp/typescript_slice.jsonl ]; then
+            cp .bench_slices_tmp/typescript_slice.jsonl bench/data/typescript_slice.jsonl
+          fi
+          rm -rf .bench_slices_tmp
+
+      - name: Upload dataset slices artifact for shards
+        uses: actions/upload-artifact@v4
+        with:
+          name: blindspec-data-slices
+          path: |
+            bench/data/python_slice.jsonl
+            bench/data/typescript_slice.jsonl
+          retention-days: 3
+          if-no-files-found: error
+
+  python-bench:
+    name: Python Shard ${{ matrix.shard }}/${{ inputs.num_shards }}
+    needs: prepare
+    if: needs.prepare.outputs.run_python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.shards) }}
+    steps:
+      - name: Free disk space for SWE-bench Docker images
+        if: ${{ inputs.use_docker && !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system df || true
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install BlindSpec dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Download dataset slices
+        uses: actions/download-artifact@v4
+        with:
+          name: blindspec-data-slices
+          path: bench/data
+
+      - name: Run Python benchmark shard
+        env:
+          BLINDSPEC_PROVIDER: ${{ inputs.provider }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          INPUT_PROVIDER: ${{ inputs.provider }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+          INPUT_CONDITIONS: ${{ inputs.conditions }}
+          INPUT_SHARD_INDEX: ${{ matrix.shard }}
+          INPUT_NUM_SHARDS: ${{ inputs.num_shards }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_USE_DOCKER: ${{ inputs.use_docker }}
+          INPUT_PULL_DOCKER: ${{ inputs.pull_docker }}
+          INPUT_FALLBACK_DOCKER: ${{ inputs.fallback_docker }}
+          INPUT_PRICE_IN: ${{ inputs.input_price_per_1m }}
+          INPUT_PRICE_OUT: ${{ inputs.output_price_per_1m }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="bench/logs/python-shard-${INPUT_SHARD_INDEX}"
+          mkdir -p "$LOG_DIR"
+
+          SANDBOX_FLAGS=()
+          if [ "$INPUT_USE_DOCKER" = "true" ]; then
+            if [ "$INPUT_PULL_DOCKER" = "true" ]; then
+              SANDBOX_FLAGS+=(--pull-docker --prune-docker)
+            fi
+            if [ "$INPUT_FALLBACK_DOCKER" = "true" ]; then
+              SANDBOX_FLAGS+=(--fallback-docker)
+            fi
+          else
+            SANDBOX_FLAGS+=(--no-docker)
+          fi
+          SANDBOX_CMD="python bench/sandbox_runner.py --task {task_json} --test {test_file} --side {side} --lang {language} ${SANDBOX_FLAGS[*]:-}"
+
+          CMD=(
+            python bench/run_eval.py
+            --languages python
+            --conditions "$INPUT_CONDITIONS"
+            --provider "$INPUT_PROVIDER"
+            --model "$INPUT_MODEL"
+            --shard-index "$INPUT_SHARD_INDEX"
+            --num-shards "$INPUT_NUM_SHARDS"
+            --log-dir "$LOG_DIR"
+            --summary-csv "$LOG_DIR/summary.csv"
+          )
+          if [ -n "$INPUT_OPENAI_BASE_URL" ]; then
+            CMD+=(--api-base "$INPUT_OPENAI_BASE_URL")
+          fi
+          if [ -n "$INPUT_PRICE_IN" ]; then
+            CMD+=(--input-price-per-1m "$INPUT_PRICE_IN")
+          fi
+          if [ -n "$INPUT_PRICE_OUT" ]; then
+            CMD+=(--output-price-per-1m "$INPUT_PRICE_OUT")
+          fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            CMD+=(--dry-run)
+          else
+            CMD+=(--sandbox-cmd "$SANDBOX_CMD")
+          fi
+
+          "${CMD[@]}"
+
+      - name: Upload Python shard logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-python-${{ matrix.shard }}
+          path: bench/logs/python-shard-${{ matrix.shard }}
+          retention-days: 14
+          if-no-files-found: warn
+
+  typescript-bench:
+    name: TypeScript Shard ${{ matrix.shard }}/${{ inputs.num_shards }}
+    needs: prepare
+    if: needs.prepare.outputs.run_typescript == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.shards) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Enable Corepack
+        run: corepack enable || true
+
+      - name: Restore cached vitest + fast-check tools
+        id: cache-ts-tools
+        uses: actions/cache@v4
+        with:
+          path: bench/.repo_cache/ts_tools/node_modules
+          key: blindspec-ts-tools-node20-vitest-fast-check-v1
+
+      - name: Install shared vitest and fast-check tooling
+        if: steps.cache-ts-tools.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p bench/.repo_cache/ts_tools
+          cd bench/.repo_cache/ts_tools
+          if [ ! -f package.json ]; then
+            npm init -y >/dev/null
+          fi
+          npm install --no-audit --no-fund vitest fast-check
+
+      - name: Install BlindSpec dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Download dataset slices
+        uses: actions/download-artifact@v4
+        with:
+          name: blindspec-data-slices
+          path: bench/data
+
+      - name: Run TypeScript benchmark shard
+        env:
+          BLINDSPEC_PROVIDER: ${{ inputs.provider }}
+          BLINDSPEC_TS_TOOLS_DIR: ${{ github.workspace }}/bench/.repo_cache/ts_tools
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          INPUT_PROVIDER: ${{ inputs.provider }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+          INPUT_CONDITIONS: ${{ inputs.conditions }}
+          INPUT_SHARD_INDEX: ${{ matrix.shard }}
+          INPUT_NUM_SHARDS: ${{ inputs.num_shards }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PRICE_IN: ${{ inputs.input_price_per_1m }}
+          INPUT_PRICE_OUT: ${{ inputs.output_price_per_1m }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="bench/logs/typescript-shard-${INPUT_SHARD_INDEX}"
+          mkdir -p "$LOG_DIR"
+
+          SANDBOX_CMD="python bench/sandbox_runner.py --task {task_json} --test {test_file} --side {side} --lang {language} --no-docker --ts-tools-dir ${BLINDSPEC_TS_TOOLS_DIR}"
+
+          CMD=(
+            python bench/run_eval.py
+            --languages typescript
+            --conditions "$INPUT_CONDITIONS"
+            --provider "$INPUT_PROVIDER"
+            --model "$INPUT_MODEL"
+            --shard-index "$INPUT_SHARD_INDEX"
+            --num-shards "$INPUT_NUM_SHARDS"
+            --log-dir "$LOG_DIR"
+            --summary-csv "$LOG_DIR/summary.csv"
+          )
+          if [ -n "$INPUT_OPENAI_BASE_URL" ]; then
+            CMD+=(--api-base "$INPUT_OPENAI_BASE_URL")
+          fi
+          if [ -n "$INPUT_PRICE_IN" ]; then
+            CMD+=(--input-price-per-1m "$INPUT_PRICE_IN")
+          fi
+          if [ -n "$INPUT_PRICE_OUT" ]; then
+            CMD+=(--output-price-per-1m "$INPUT_PRICE_OUT")
+          fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            CMD+=(--dry-run)
+          else
+            CMD+=(--sandbox-cmd "$SANDBOX_CMD")
+          fi
+
+          "${CMD[@]}"
+
+      - name: Upload TypeScript shard logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-typescript-${{ matrix.shard }}
+          path: bench/logs/typescript-shard-${{ matrix.shard }}
+          retention-days: 14
+          if-no-files-found: warn
+
+  merge-results:
+    name: Merge Shards & Publish Summary
+    needs: [prepare, python-bench, typescript-bench]
+    if: always() && !cancelled() && (needs.python-bench.result != 'skipped' || needs.typescript-bench.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download all shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: bench/logs/shards
+
+      - name: Merge shard logs and build unified summary.csv
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_CONDITIONS: ${{ inputs.conditions }}
+        run: |
+          set -euo pipefail
+          MODE="live"
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            MODE="dry_run"
+          fi
+          python bench/merge_shards.py \
+            --inputs bench/logs/shards \
+            --output-log-dir bench/logs/merged \
+            --summary-csv bench/summary.csv \
+            --mode "$MODE" \
+            --conditions "$INPUT_CONDITIONS" \
+            --manifest bench/data/manifest.json
+
+          {
+            echo "## BlindSpec Benchmark Summary (${MODE})"
+            echo ""
+            echo '```csv'
+            cat bench/summary.csv
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload merged summary and JSONL logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: blindspec-benchmark-summary
+          path: |
+            bench/summary.csv
+            bench/logs/merged
+          retention-days: 30
+          if-no-files-found: error
