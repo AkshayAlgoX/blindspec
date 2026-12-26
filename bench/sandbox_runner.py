@@ -200,7 +200,7 @@ def checkout_task_worktree(
 
         if side == "fixed" and patch.strip():
             patch_file = tmp_root / "gold.patch"
-            patch_file.write_text(patch, encoding="utf-8")
+            patch_file.write_bytes(patch.encode("utf-8"))
             apply_proc = _run_cmd(
                 ["git", "apply", "--whitespace=nowarn", str(patch_file)],
                 cwd=worktree_dir,
@@ -1082,15 +1082,18 @@ _DOM_GLOBAL_RE = re.compile(
     r"\b(?:document|window|HTMLElement|Element|navigator|localStorage|sessionStorage)\b"
 )
 _SHARED_TS_TOOL_PACKAGES = (
-    "vitest",
-    "fast-check",
-    "jsdom",
-    "react",
-    "react-dom",
-    "@testing-library/react",
-    "prop-types",
-    "clsx",
-    "@babel/runtime",
+    "vitest", "vite", "fast-check", "jsdom", "chai", "chai-dom",
+    "react", "react-dom", "@testing-library/react", "@testing-library/dom",
+    "prop-types", "clsx", "@babel/runtime", "react-is", "hoist-non-react-statics",
+    "react-transition-group", "@emotion/react", "@emotion/styled", "@emotion/cache",
+    "@emotion/hash", "@emotion/is-prop-valid", "stylis", "@popperjs/core",
+    "@floating-ui/react-dom", "rifm", "prismjs", "clipboard-copy", "next",
+    "jss", "jss-plugin-rule-value-function", "jss-plugin-global", "jss-plugin-nested",
+    "jss-plugin-camel-case", "jss-plugin-default-unit", "jss-plugin-vendor-prefixer",
+    "jss-plugin-props-sort", "csstype",
+    "estree-walker", "@babel/parser", "@babel/types", "@vue/consolidate", "magic-string", "entities",
+    "source-map-js", "postcss", "postcss-selector-parser", "postcss-modules",
+    "minimatch", "typescript", "hash-sum", "merge-source-map", "lru-cache",
 )
 _VUE_CORE_DEFINES: dict[str, Any] = {
     "__DEV__": True,
@@ -1103,6 +1106,8 @@ _VUE_CORE_DEFINES: dict[str, Any] = {
     "__SSR__": True,
     "__COMPAT__": False,
     "__FEATURE_OPTIONS_API__": True,
+    "__FEATURE_SUSPENSE__": True,
+    "__COMMIT__": '"test"',
     "__FEATURE_PROD_DEVTOOLS__": False,
     "__FEATURE_PROD_HYDRATION_MISMATCH_DETAILS__": False,
     "__VERSION__": '"3.0.0"',
@@ -1137,6 +1142,9 @@ def _discover_monorepo_aliases(worktree: Path) -> list[tuple[str, str]]:
         if not name or name in seen_names:
             continue
         src_dir = pkg_json.parent / "src"
+        # Some MUI revisions check in generated icons only in lib/esm.
+        if name == "@mui/icons-material" and (pkg_json.parent / "lib/esm").is_dir():
+            src_dir = pkg_json.parent / "lib/esm"
         if not src_dir.is_dir():
             continue
         seen_names.add(name)
@@ -1154,6 +1162,13 @@ def _discover_monorepo_aliases(worktree: Path) -> list[tuple[str, str]]:
         aliases.append((f"^{_escape_js_regex(name)}/(.+)$", f"{src_posix}/$1"))
     for name, _src_posix, root_target in entries:
         aliases.append((f"^{_escape_js_regex(name)}$", root_target))
+    for prefix in ("docs", "packages"):
+        if (worktree / prefix).is_dir():
+            aliases.append((f"^{prefix}/(.+)$", f"{worktree.resolve().as_posix()}/{prefix}/$1"))
+    # The MUI docs import this CommonJS entry directly from the package root.
+    prism = worktree / "packages/markdown/prism.js"
+    if prism.is_file():
+        aliases.insert(0, ("^@mui/markdown/prism$", prism.resolve().as_posix()))
     return aliases
 
 
@@ -1161,7 +1176,7 @@ def _discover_shared_ts_tool_aliases(
     worktree: Path,
     ts_tools_dir: Path | None,
 ) -> list[tuple[str, str]]:
-    """Map shared React/Vitest packages in ts_tools/node_modules when absent from worktree."""
+    """Alias package roots only. Resolve exported subpaths via Node in the plugin."""
     if ts_tools_dir is None:
         return []
     tools_nm = ts_tools_dir / "node_modules"
@@ -1172,6 +1187,11 @@ def _discover_shared_ts_tool_aliases(
         if (worktree / "node_modules" / pkg).exists():
             continue
         candidate = tools_nm / pkg
+        if pkg == "lru-cache":
+            # Earlier Vue compiler-sfc revisions use the v5 numeric constructor.
+            cache = worktree / "packages/compiler-sfc/src/cache.ts"
+            if cache.is_file() and "import LRU from" in cache.read_text(encoding="utf-8"):
+                candidate = tools_nm / "lru-cache-legacy"
         if candidate.is_dir():
             aliases.append((f"^{_escape_js_regex(pkg)}$", candidate.resolve().as_posix()))
     return aliases
@@ -1222,6 +1242,35 @@ def _ts_needs_jsx_and_dom(
     return needs_jsx, needs_dom, jsx_runtime
 
 
+# Vite does not run MUI's Babel macros or its original test harness.
+_MUI_ERROR_MODULE = """
+export default function MuiError(message, ...args) {
+  let index = 0;
+  return new Error(String(message).replace(/%s/g, () =>
+    index < args.length ? String(args[index++]) : "%s"));
+}
+export { MuiError };
+"""
+
+_MUI_TEST_UTILS_MODULE = """
+import * as rtl from "@testing-library/react";
+import * as chai from "chai";
+import chaiDom from "chai-dom";
+chai.use(chaiDom);
+export { render, screen, fireEvent, act, cleanup, within, waitFor } from "@testing-library/react";
+export function createRenderer(defaults = {}) {
+  const render = (ui, options) => rtl.render(ui, { ...defaults, ...options });
+  return { ...rtl, render };
+}
+// Older tests call the client renderer directly, others destructure render.
+export function createClientRender(defaults) {
+  const api = createRenderer(defaults);
+  return Object.assign(api.render, api);
+}
+export const createMount = createClientRender;
+"""
+
+
 def _write_vitest_config(
     worktree: Path,
     *,
@@ -1269,7 +1318,7 @@ def _write_vitest_config(
         ]
         define_block = "  define: {\n" + "\n".join(define_lines) + "\n  },\n"
 
-    test_block = '  test: { environment: "jsdom" },\n' if needs_dom else ""
+    test_block = '  test: { globals: true, environment: "jsdom" },\n' if needs_dom else ""
     plugins_expr = (
         "[blindspecJsxInJsPlugin, blindspecRelativeFallbackPlugin]"
         if needs_jsx
@@ -1361,8 +1410,18 @@ const blindspecJsxInJsPlugin = {{
 
 const blindspecRelativeFallbackPlugin = {{
   name: "blindspec-relative-fallback",
+  enforce: "pre",
+  load(id) {{
+    if (id === "\\0blindspec:mui-error") return {json.dumps(_MUI_ERROR_MODULE)};
+    if (id === "\\0blindspec:test-utils") return {json.dumps(_MUI_TEST_UTILS_MODULE)};
+    return null;
+  }},
   async resolveId(source, importer, options) {{
     if (!source || source.startsWith("\\0") || source.startsWith("node:")) return null;
+    if (/(?:^|\\/)MuiError\\.macro(?:\\.js)?$/.test(source)) return "\\0blindspec:mui-error";
+    if (source === "test/utils" || source === "@material-ui/monorepo/test/utils") {{
+      return "\\0blindspec:test-utils";
+    }}
     const resolved = await this.resolve(source, importer, {{ ...options, skipSelf: true }});
     if (resolved) return resolved;
 
@@ -1380,8 +1439,10 @@ const blindspecRelativeFallbackPlugin = {{
     }}
 
     if (toolsRequire && !source.startsWith(".") && !path.isAbsolute(source)) {{
+      // Vue 3.4 used entities v5's dist path between two v4 (lib) revisions.
+      const specifier = source === "entities/dist/decode.js" ? "entities-v5/dist/decode.js" : source;
       try {{
-        return toolsRequire.resolve(source);
+        return toolsRequire.resolve(specifier).replaceAll("\\\\", "/");
       }} catch {{
         const fromTools = probeFile(path.join(TS_TOOLS_NM, source));
         if (fromTools) return fromTools;
@@ -1512,14 +1573,25 @@ def _run_typescript_local(
         if proc.returncode == 0:
             return "pass", proc.stdout, proc.stderr
 
-        # Distinguish missing vitest/node_modules infra error from a real test failure.
-        combined = (proc.stdout + "\n" + proc.stderr).lower()
+        # Collection/transform failures must not become false positives on the fixed side.
+        combined = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout + "\n" + proc.stderr).lower()
+        if "failed tests" in combined and "failed suites" not in combined:
+            return "fail", proc.stdout, proc.stderr
         infra_markers = (
+            "failed to resolve import",
+            "cannot find module",
+            "cannot find package",
+            "could not resolve ",
+            "failed to parse source for import analysis",
+            "plugin: vite:oxc",
+            "failed to load config",
+            "no test files found",
+            "failed suites",
+            "no tests found",
             "could not determine executable",
             "command not found",
             "not found in path",
             "canceled: `vitest`",
-            "cannot find package 'vitest'",
             "enoent",
         )
         if any(marker in combined for marker in infra_markers):

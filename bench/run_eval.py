@@ -204,9 +204,14 @@ def build_prompt_for_condition(
     language = task["language"]
     contracts = [mr.contract for mr in mask_results]
     spec_text = str(task.get("problem_statement") or "").strip()
+    ts_note = (
+        " Import { describe, it, expect } from 'vitest'. Use repository-root relative imports. "
+        + bs_generator.TS_REACT_GUIDANCE
+        if language == "typescript" else ""
+    )
 
     if condition == "C1":
-        framework = "pytest" if language == "python" else "vitest/jest"
+        framework = "pytest" if language == "python" else "vitest"
         norm_sources = (
             {k.replace("\\", "/").lstrip("/"): v for k, v in full_sources.items()}
             if full_sources
@@ -244,7 +249,7 @@ def build_prompt_for_condition(
                 f"## Full Buggy Source Files\n{file_blocks}\n\n"
                 "Return ONLY a single runnable test file inside a fenced code block."
             )
-            return system, user
+            return system + ts_note, user
 
         buggy_diff = reverse_unified_diff(str(task.get("patch") or ""))
         system = (
@@ -259,7 +264,7 @@ def build_prompt_for_condition(
             f"## Buggy Unified Diff\n```diff\n{buggy_diff}\n```\n\n"
             "Return ONLY a single runnable test file inside a fenced code block."
         )
-        return system, user
+        return system + ts_note, user
 
     if condition in ("C2", "C3"):
         mode = "unit" if condition == "C2" else "property"
@@ -275,7 +280,7 @@ def build_prompt_for_condition(
                     f"Return ONLY a single runnable {language} test file inside a fenced code block."
                 )
             return system, user
-        framework = "pytest" if language == "python" else "vitest/jest"
+        framework = "pytest" if language == "python" else "vitest"
         pbt_note = (
             "unit tests ONLY; no property-based libraries"
             if mode == "unit"
@@ -292,7 +297,7 @@ def build_prompt_for_condition(
             f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
             "Return ONLY a single runnable test file inside a fenced code block."
         )
-        return system, user
+        return system + ts_note, user
 
     if condition in C4_CONDITIONS:
         masked_joined = "\n\n".join(c.get("masked_source", "") for c in contracts)
@@ -675,6 +680,10 @@ def _is_repairable_error(error_text: str) -> bool:
         "IndentationError",
         "ImportError",
         "ModuleNotFoundError",
+        "Failed to resolve import",
+        "Cannot find module",
+        "Cannot find package",
+        "Failed to parse source for import analysis",
         "NameError",
         "ERROR collecting",
         "AttributeError",

@@ -839,6 +839,12 @@ def _validate_mode(mode: str) -> str:
     return normalized
 
 
+TS_REACT_GUIDANCE = (
+    "For React, render JSX with render, screen and fireEvent imported directly from "
+    "'@testing-library/react'. Avoid internal test/utils helpers. Never call components as functions."
+)
+
+
 def build_generation_prompts(
     contract: Mapping[str, Any],
     mode: str = "property",
@@ -885,6 +891,7 @@ def build_generation_prompts(
                 "Emit a self-contained TypeScript test file using vitest and fast-check.\n"
                 "Requirements:\n"
                 "- Import `{ describe, it, expect }` from `'vitest'` and `* as fc` from `'fast-check'`.\n"
+                f"- {TS_REACT_GUIDANCE}\n"
                 f"- Import changed symbols from `'{target_module}'`.\n"
                 "- The test file runs from the repository root, so keep all relative imports repo-root relative (e.g., `'./src/...'` or `'./packages/...'`).\n"
                 "- Write explicit boundary/edge-case `it(...)` tests (empty, zero, negative, min/max, exact boundaries).\n"
@@ -900,6 +907,7 @@ def build_generation_prompts(
                 "Emit a self-contained TypeScript test file using vitest unit tests only (do NOT use fast-check).\n"
                 "Requirements:\n"
                 "- Import `{ describe, it, expect }` from `'vitest'`.\n"
+                f"- {TS_REACT_GUIDANCE}\n"
                 f"- Import changed symbols from `'{target_module}'`.\n"
                 "- The test file runs from the repository root, so keep all relative imports repo-root relative (e.g., `'./src/...'` or `'./packages/...'`).\n"
                 "- Write explicit boundary/edge-case `it(...)` unit tests (empty, zero, negative, min/max, exact boundaries).\n"

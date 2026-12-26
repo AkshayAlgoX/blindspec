@@ -460,6 +460,27 @@ def test_typescript_local_uses_ts_tools_dir(
     assert str((tools_dir / "node_modules").resolve()) in captured["env"]["NODE_PATH"]
 
 
+@pytest.mark.parametrize(("output", "expected"), [
+    ("Error: Failed to resolve import '@emotion/styled'", "error"),
+    ("Error: Cannot find module 'babel-plugin-macros'", "error"),
+    ("Failed Suites 1\nReferenceError: __FEATURE_SUSPENSE__ is not defined", "error"),
+    ("Plugin: \x1b[31mvite:oxc\x1b[0m", "error"),
+    ("Failed Tests 1\nAssertionError: expected 'Cannot find module' to match", "fail"),
+])
+def test_vitest_collection_failures_are_not_p2f(tmp_path, monkeypatch, output, expected):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    binary = wt / "node_modules/.bin" / ("vitest.cmd" if os.name == "nt" else "vitest")
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    test = tmp_path / "case.ts"
+    test.write_text("it('checks', () => {});")
+    monkeypatch.setattr(sandbox_runner, "_run_cmd",
+                        lambda args, **kw: subprocess.CompletedProcess(args, 1, "", output))
+    status, _, _ = sandbox_runner._run_typescript_local(wt, test, is_patch=False, timeout=5)
+    assert status == expected
+
+
 class _FakeResp:
     def __init__(self, payload: dict) -> None:
         self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
@@ -559,6 +580,65 @@ def test_benchmark_matrix_workflow_yaml_sanity() -> None:
         for step in job.get("steps", []):
             if "run" in step:
                 assert "${{ secrets." not in step["run"]
+
+
+@pytest.mark.parametrize(
+    ("ids", "limit", "expected"),
+    [
+        ("", 0, {"python": ["p1", "p2", "p3"], "typescript": ["ts1", "ts2"]}),
+        (" p2,p2, p3 ", 0, {"python": ["p2", "p3"]}),
+        ("p3,ts1,ts2", 0, {"python": ["p3"], "typescript": ["ts1", "ts2"]}),
+        ("p2,p3,ts2", 1, {"python": ["p2"], "typescript": ["ts2"]}),
+        ("ts1", 0, {"typescript": ["ts1"]}),
+        ("unknown", 0, {}),
+        (" , ", 0, {}),
+    ],
+)
+def test_workflow_selects_exact_ids_without_changing_cached_slices(tmp_path, ids, limit, expected):
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/benchmark_matrix.yml").read_text())
+    inputs = (workflow.get("on") or workflow[True])["workflow_dispatch"]["inputs"]
+    assert inputs["task_ids"]["type"] == "string" and inputs["task_ids"]["default"] == ""
+    jobs = workflow["jobs"]
+    matrix = next(s for s in jobs["prepare"]["steps"] if s.get("id") == "matrix")
+    code = matrix["run"].split("<<'PY'\n")[1].rsplit("\nPY", 1)[0]
+    cache = tmp_path / "bench/data"
+    cache.mkdir(parents=True)
+    originals = {}
+    for lang, keys in (("python", ["p1", "p2", "p3"]), ("typescript", ["ts1", "ts2"])):
+        path = cache / f"{lang}_slice.jsonl"
+        _write_jsonl(path, [{"instance_id": k, "language": lang} for k in keys])
+        originals[path] = path.read_bytes()
+
+    output = tmp_path / "output"
+    env = dict(os.environ, INPUT_TASK_IDS=ids, INPUT_LANGUAGES="both", INPUT_MAX_TASKS=str(limit),
+               INPUT_NUM_SHARDS="2", GITHUB_OUTPUT=str(output))
+    proc = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env,
+                          text=True, capture_output=True)
+    assert all(path.read_bytes() == content for path, content in originals.items())
+    if not expected:
+        assert proc.returncode != 0 and ("task_ids" in proc.stderr or "Unknown IDs" in proc.stderr)
+        return
+    assert proc.returncode == 0, proc.stderr
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    selected = tmp_path / "bench/selected_slices"
+    manifest = json.loads((selected / "manifest.json").read_text())
+    assert {k: v["instance_ids"] for k, v in manifest.items()} == expected
+    for lang in ("python", "typescript"):
+        count = min(2, len(expected.get(lang, [])))
+        assert int(values[lang + "_count"]) == count
+        assert json.loads(values[lang + "_shards"]) == list(range(count))
+        job = jobs[lang + "-bench"]
+        assert lang + "_count" in job["if"]
+        assert lang + "_shards" in job["strategy"]["matrix"]["shard"]
+        path = selected / f"{lang}_slice.jsonl"
+        if count:
+            tasks = run_eval.load_tasks(selected, [lang], None)
+            shards = [run_eval.shard_tasks(tasks, i, count) for i in range(count)]
+            assert all(shards)
+            assert sorted(t["instance_id"] for shard in shards for t in shard) == expected[lang]
+        else:
+            assert not path.exists()
+
 
 
 def test_merge_shards_runs_without_third_party_imports(tmp_path: Path) -> None:
@@ -808,15 +888,93 @@ def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
     assert 'environment: "jsdom"' not in cfg_plain
     assert "plugins: [blindspecRelativeFallbackPlugin]" in cfg_plain
 
-    # 4. Workflow installs shared React deps, bumps cache key to v3, and wires max_tasks
+    # 4. The workflow pins the same package set that the shared resolver exposes.
     wf_raw = (REPO_ROOT / ".github" / "workflows" / "benchmark_matrix.yml").read_text(encoding="utf-8")
-    assert "blindspec-ts-tools-node20-vitest-fast-check-jsdom-react-v3" in wf_raw
-    assert (
-        "npm install --no-audit --no-fund vitest fast-check jsdom react react-dom "
-        "@testing-library/react prop-types clsx @babel/runtime"
-    ) in wf_raw
-    assert "max_tasks:" in wf_raw
-    assert '--limit "$INPUT_MAX_TASKS"' in wf_raw
+    assert "blindspec-ts-tools-node20-vitest-fast-check-jsdom-react-v4" in wf_raw
+    steps = yaml.safe_load(wf_raw)["jobs"]["typescript-bench"]["steps"]
+    install = next(s["run"] for s in steps if "npm install --no-audit --no-fund" in s.get("run", ""))
+    specs = install.split("--save-exact", 1)[1].replace("\\", "").split()
+    packages = {s.split("@npm:")[0] if "@npm:" in s else s.rsplit("@", 1)[0] for s in specs}
+    assert packages == set(sandbox_runner._SHARED_TS_TOOL_PACKAGES) | {"lru-cache-legacy", "entities-v5"}
+    assert {"@emotion/styled", "@testing-library/dom", "react-is", "jss-plugin-global",
+            "estree-walker", "entities", "postcss-selector-parser", "@vue/consolidate"} <= packages
+
+
+def test_virtual_mui_modules_and_shared_exports(tmp_path: Path) -> None:
+    """Exercise Vite hooks in Node, including aliases rewritten by Vite before resolveId."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the Vite plugin probe")
+    wt, tools = tmp_path / "repo", tmp_path / "ts_tools"
+    wt.mkdir()
+    nm = tools / "node_modules"
+    for name in ("@emotion/styled", "react", "entities-v5", "lru-cache", "lru-cache-legacy"):
+        (nm / name).mkdir(parents=True)
+    for package, subpath in (("react", "jsx-runtime"), ("entities-v5", "dist/decode.js")):
+        (nm / package / "package.json").write_text(json.dumps({"exports": {"./" + subpath: "./entry.js"}}))
+        (nm / package / "entry.js").write_text("module.exports = {};")
+    cache = wt / "packages/compiler-sfc/src/cache.ts"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("import LRU from 'lru-cache'")
+    cfg = sandbox_runner._write_vitest_config(wt, needs_jsx=True, needs_dom=True, ts_tools_dir=tools)
+    probe = f"import cfg from {json.dumps(cfg.as_uri())};\n" + r"""
+        import assert from 'node:assert/strict';
+        const plugin = cfg.plugins.find(p => p.name === 'blindspec-relative-fallback');
+        const context = { resolve: async () => null };
+        const resolve = id => plugin.resolveId.call(context, id, '/repo/test.tsx', {});
+        for (const path of ['@material-ui/utils/macros/MuiError.macro',
+                            '../macros/MuiError.macro.js', '/repo/src/MuiError.macro.js']) {
+          const code = plugin.load(await resolve(path));
+          const { default: MuiError } = await import('data:text/javascript,' + encodeURIComponent(code));
+          assert.equal(MuiError('invalid %s / %s', 'name', 0).message, 'invalid name / 0');
+          assert.ok(new MuiError('invalid') instanceof Error);
+        }
+        assert.equal(await resolve('./NotMuiError.macro.js'), null);
+        const utils = await resolve('test/utils');
+        assert.equal(utils, await resolve('@material-ui/monorepo/test/utils'));
+        assert.match(plugin.load(utils), /@testing-library\/react/);
+        assert.equal(await resolve('test/utils-extra'), null);
+        assert.match(await resolve('react/jsx-runtime'), /react\/entry\.js$/);
+        assert.match(await resolve('entities/dist/decode.js'), /entities-v5\/entry\.js$/);
+        const alias = name => cfg.resolve.alias.find(a => a.find.test(name))?.replacement;
+        assert.match(alias('@emotion/styled'), /@emotion\/styled$/);
+        assert.match(alias('lru-cache'), /lru-cache-legacy$/);
+        assert.equal(alias('react-other'), undefined);
+    """
+    subprocess.run([node, "--input-type=module", "-e", probe], check=True)
+
+
+def test_real_vitest_mui_render_adapters_when_installed(tmp_path: Path) -> None:
+    tools = BENCH_DIR / ".repo_cache/ts_tools"
+    if not (tools / "node_modules/chai-dom").is_dir() or not shutil.which("node"):
+        pytest.skip("Run the workflow's shared npm install to enable the live Vitest test")
+    wt = tmp_path / "repo"
+    wt.mkdir()
+    test = tmp_path / "render.tsx"
+    test.write_text("""
+        import { createClientRender, createRenderer, screen, cleanup, fireEvent,
+                 act, within, waitFor } from 'test/utils';
+        import { render } from '@material-ui/monorepo/test/utils';
+        import MuiError from '@material-ui/utils/macros/MuiError.macro';
+        import { decodeHTML } from 'entities/dist/decode.js';
+        import { decodeHTML as legacyDecode } from 'entities/lib/decode.js';
+        it('renders using both adapter forms', async () => {
+          for (const fn of [render, createRenderer().render, createClientRender().render, createClientRender()]) {
+            const { container } = fn(<button>ready</button>);
+            const button = within(container).getByRole('button');
+            await act(async () => { fireEvent.click(button); });
+            await waitFor(() => expect(screen.getByText('ready')).toBe(button));
+            cleanup();
+          }
+          expect(new MuiError('%s', 'x').message).toBe('x');
+          expect(decodeHTML('&amp;')).toBe(legacyDecode('&amp;'));
+        });
+    """, encoding="utf-8")
+    status, out, err = sandbox_runner._run_typescript_local(
+        wt, test, repo_slug="mui/material-ui", ts_tools_dir=tools, is_patch=False, timeout=60
+    )
+    assert status == "pass", out + err
+
 
 
 def test_vitest_config_oxc_monorepo_aliases_vue_defines_and_relative_fallback(
@@ -882,7 +1040,7 @@ def test_vitest_config_oxc_monorepo_aliases_vue_defines_and_relative_fallback(
     assert (tools_dir / "node_modules" / "react").resolve().as_posix() in cfg_text
     assert (tools_dir / "node_modules" / "clsx").resolve().as_posix() in cfg_text
 
-    # All 13 Vue define constants
+    # Vue build and feature flags
     for key, val in (
         ("__DEV__", "true"),
         ("__TEST__", "true"),
@@ -894,6 +1052,7 @@ def test_vitest_config_oxc_monorepo_aliases_vue_defines_and_relative_fallback(
         ("__SSR__", "true"),
         ("__COMPAT__", "false"),
         ("__FEATURE_OPTIONS_API__", "true"),
+        ("__FEATURE_SUSPENSE__", "true"),
         ("__FEATURE_PROD_DEVTOOLS__", "false"),
         ("__FEATURE_PROD_HYDRATION_MISMATCH_DETAILS__", "false"),
         ("__VERSION__", '"\\"3.0.0\\""'),

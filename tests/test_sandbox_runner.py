@@ -839,3 +839,11 @@ def test_run_eval_uses_generator_ts_prompts_for_c2_and_c3() -> None:
     assert "await fc.assert(fc.property(" in c3_sys
     assert "runs from the repository root" in c2_sys
     assert "runs from the repository root" in c3_sys
+    c1_sys, _ = run_eval.build_prompt_for_condition("C1", ts_task, [ts_mr])
+    full_sys, _ = run_eval.build_prompt_for_condition(
+        "C1", ts_task, [ts_mr], full_sources={"src/clamp.ts": "export const clamp = () => 1;"}
+    )
+    for system in (c1_sys, full_sys, c2_sys, c3_sys):
+        assert "@testing-library/react" in system
+        assert "Avoid internal test/utils" in system
+        assert "vitest" in system
