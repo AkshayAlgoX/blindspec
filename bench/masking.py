@@ -705,6 +705,31 @@ def extract_first_spec_quote(
     return ""
 
 
+_BOILERPLATE_IMPORT_PATTERNS = (
+    re.compile(
+        r"""^import\s+(?:type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*\{[^}]*\})?|\{[^}]*\})\s+from\s+['"](?:react|react-dom(?:/[A-Za-z0-9_./-]+)?|vitest|fast-check|@testing-library/[A-Za-z0-9_.-]+)['"]\s*;?$"""
+    ),
+    re.compile(
+        r"""^import\s+['"](?:react|vitest|fast-check|@testing-library/[A-Za-z0-9_.-]+)['"]\s*;?$"""
+    ),
+    re.compile(
+        r"""^(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{[^}]*\})\s*=\s*require\(\s*['"](?:react|react-dom|vitest|fast-check|@testing-library/[A-Za-z0-9_.-]+)['"]\s*\)\s*;?$"""
+    ),
+    re.compile(
+        r"""^import\s+(?:pytest|hypothesis|unittest|math|re|os|sys|json|datetime|typing|collections|functools|itertools|pathlib|dataclasses|decimal|__future__)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?$"""
+    ),
+    re.compile(
+        r"""^from\s+(?:pytest|hypothesis(?:\.[A-Za-z0-9_]+)*|unittest(?:\.[A-Za-z0-9_]+)*|__future__|typing|collections\.abc|datetime|pathlib|decimal)\s+import\s+[A-Za-z0-9_,\s*().]+$"""
+    ),
+)
+
+
+def _is_boilerplate_import(line: str) -> bool:
+    """Return True for generic React/test-runner/stdlib imports excluded from leak checks."""
+    stripped = line.strip()
+    return any(pat.match(stripped) for pat in _BOILERPLATE_IMPORT_PATTERNS)
+
+
 def audit_prompt_leakage(
     prompt: str,
     task: dict[str, Any],
@@ -742,7 +767,7 @@ def audit_prompt_leakage(
     for raw in str(task.get("test_patch") or "").splitlines():
         if raw.startswith(("+", "-")) and not raw.startswith(("+++ ", "--- ")):
             content = raw[1:].strip()
-            if len(content) < 28 or content in spec_text:
+            if len(content) < 28 or content in spec_text or _is_boilerplate_import(content):
                 continue
             # In C1 (code-aware), shared import/value lines present in the source patch
             # itself are not leaks of the test patch.
@@ -759,6 +784,7 @@ def audit_prompt_leakage(
                 content = raw[1:].strip()
                 if (
                     len(content) >= 24
+                    and not _is_boilerplate_import(content)
                     and content in audit_text
                     and content not in spec_text
                     and content not in masked_joined

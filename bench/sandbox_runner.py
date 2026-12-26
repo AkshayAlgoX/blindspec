@@ -503,6 +503,9 @@ if [ -d /testbed/src ]; then
 else
   export PYTHONPATH="/testbed:${PYTHONPATH:-}"
 fi
+if [ -d /tmp/bs_pydeps ]; then
+  export PYTHONPATH="/tmp/bs_pydeps:${PYTHONPATH:-}"
+fi
 if [ "${BS_IS_PATCH:-0}" = "1" ]; then
   git apply --whitespace=nowarn /tmp/blindspec_test.patch || exit 2
   if [ "${BS_REPO:-}" = "django/django" ] && [ -f tests/runtests.py ]; then
@@ -517,17 +520,44 @@ if [ -f /tmp/bs_conftest.py ]; then
   cp /tmp/bs_conftest.py /tmp/bs_pytest/conftest.py
 fi
 export HYPOTHESIS_DATABASE_DIRECTORY=/tmp/bs_pytest/.hypothesis
-if grep -q "hypothesis" "$TEST_DEST" 2>/dev/null; then
-  if ! "$PYBIN" -c "import hypothesis" >/dev/null 2>&1; then
-    if [ -d /tmp/bs_wheelhouse ]; then
-      "$PYBIN" -m pip install -q --no-index --find-links=/tmp/bs_wheelhouse --target=/tmp/bs_pydeps hypothesis >/dev/null 2>&1 || true
-    else
-      "$PYBIN" -m pip install -q --no-cache-dir --target=/tmp/bs_pydeps hypothesis >/dev/null 2>&1 || true
-    fi
-    export PYTHONPATH="/tmp/bs_pydeps:${PYTHONPATH:-}"
-  fi
-fi
 exec "$PYBIN" -m pytest -q --tb=short -o addopts= -p no:cacheprovider "$TEST_DEST"
+"""
+
+_DOCKER_PY_PROBE_SCRIPT = r"""set -u
+if [ -f /opt/miniconda3/etc/profile.d/conda.sh ]; then
+  . /opt/miniconda3/etc/profile.d/conda.sh
+  conda activate testbed >/dev/null 2>&1 || true
+fi
+if [ -d /opt/miniconda3/envs/testbed/bin ]; then
+  export PATH="/opt/miniconda3/envs/testbed/bin:$PATH"
+fi
+PYBIN="$(command -v python || command -v python3 || true)"
+if [ -z "$PYBIN" ]; then
+  echo "No python executable found in Docker image" >&2
+  exit 2
+fi
+"$PYBIN" -c 'import importlib.util, json, sys; print(json.dumps({"py_ver": f"{sys.version_info.major}.{sys.version_info.minor}", "has_pytest": importlib.util.find_spec("pytest") is not None, "has_hypothesis": importlib.util.find_spec("hypothesis") is not None}))'
+"""
+
+_DOCKER_PY_INSTALL_SCRIPT = r"""set -eu
+if [ -f /opt/miniconda3/etc/profile.d/conda.sh ]; then
+  . /opt/miniconda3/etc/profile.d/conda.sh
+  conda activate testbed >/dev/null 2>&1 || true
+fi
+if [ -d /opt/miniconda3/envs/testbed/bin ]; then
+  export PATH="/opt/miniconda3/envs/testbed/bin:$PATH"
+fi
+PYBIN="$(command -v python || command -v python3 || true)"
+if [ -z "$PYBIN" ]; then
+  echo "No python executable found in Docker image" >&2
+  exit 2
+fi
+if [ -d /tmp/bs_wheelhouse ]; then
+  "$PYBIN" -m pip install -q --find-links=/tmp/bs_wheelhouse --target=/tmp/bs_pydeps "$@"
+else
+  "$PYBIN" -m pip install -q --target=/tmp/bs_pydeps "$@"
+fi
+chmod -R a+rX /tmp/bs_pydeps || true
 """
 
 _FALLBACK_DOCKER_SCRIPT = r"""set -u
@@ -539,18 +569,14 @@ fi
 cd /testbed || exit 2
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONIOENCODING=utf-8
-mkdir -p /tmp/bs_deps /tmp/bs_pytest
+mkdir -p /tmp/bs_pytest
 if [ -d /testbed/src ]; then
-  export PYTHONPATH="/deps:/tmp/bs_deps:/testbed:/testbed/src:${PYTHONPATH:-}"
+  export PYTHONPATH="/testbed:/testbed/src:${PYTHONPATH:-}"
 else
-  export PYTHONPATH="/deps:/tmp/bs_deps:/testbed:${PYTHONPATH:-}"
+  export PYTHONPATH="/testbed:${PYTHONPATH:-}"
 fi
-if ! "$PYBIN" -c "import pytest" >/dev/null 2>&1; then
-  if [ -d /tmp/bs_wheelhouse ]; then
-    "$PYBIN" -m pip install -q --no-index --find-links=/tmp/bs_wheelhouse --target=/deps pytest hypothesis >/dev/null 2>&1 || true
-  else
-    "$PYBIN" -m pip install -q --no-cache-dir --target=/deps pytest hypothesis >/dev/null 2>&1 || true
-  fi
+if [ -d /tmp/bs_pydeps ]; then
+  export PYTHONPATH="/tmp/bs_pydeps:${PYTHONPATH:-}"
 fi
 if [ "${BS_IS_PATCH:-0}" = "1" ]; then
   if [ "${BS_REPO:-}" = "django/django" ] && [ -f tests/runtests.py ]; then
@@ -564,13 +590,128 @@ if [ -f /tmp/bs_conftest.py ]; then
   cp /tmp/bs_conftest.py /tmp/bs_pytest/conftest.py
 fi
 export HYPOTHESIS_DATABASE_DIRECTORY=/tmp/bs_pytest/.hypothesis
-if grep -q "hypothesis" "$TEST_DEST" 2>/dev/null; then
-  if ! "$PYBIN" -c "import hypothesis" >/dev/null 2>&1; then
-    "$PYBIN" -m pip install -q --no-cache-dir --target=/deps hypothesis >/dev/null 2>&1 || true
-  fi
-fi
 exec "$PYBIN" -m pytest -q --tb=short -o addopts= -p no:cacheprovider "$TEST_DEST"
 """
+
+
+def _default_docker_pydeps_root() -> Path:
+    raw = (os.environ.get("BLINDSPEC_PYDEPS_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return Path("/tmp/blindspec_pydeps") if os.name != "nt" else Path(tempfile.gettempdir()) / "blindspec_pydeps"
+
+
+def _default_docker_pip_cache_dir() -> Path:
+    raw = (os.environ.get("BLINDSPEC_PIP_CACHE_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return Path("/tmp/blindspec_pip_cache") if os.name != "nt" else Path(tempfile.gettempdir()) / "blindspec_pip_cache"
+
+
+def _probe_docker_python_env(
+    docker_bin: str,
+    image: str,
+    *,
+    timeout: float = 30.0,
+) -> tuple[str, list[str]]:
+    """Detect the image Python major.minor version and which of pytest/hypothesis are missing."""
+    cmd = [
+        docker_bin,
+        "run",
+        "--rm",
+        "--network=none",
+        image,
+        "bash",
+        "-lc",
+        _DOCKER_PY_PROBE_SCRIPT,
+    ]
+    proc = _run_cmd(cmd, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to probe Python environment in Docker image {image}: "
+            f"{proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    raw_lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not raw_lines:
+        raise RuntimeError(f"Empty Python probe output from Docker image {image}.")
+    try:
+        info = json.loads(raw_lines[-1])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Invalid JSON from Python probe in Docker image {image}: {raw_lines[-1]!r}"
+        ) from exc
+    py_ver = str(info.get("py_ver") or "").strip()
+    if not re.match(r"^\d+\.\d+$", py_ver):
+        raise RuntimeError(f"Invalid Python version from probe in {image}: {py_ver!r}")
+    missing: list[str] = []
+    if not info.get("has_pytest"):
+        missing.append("pytest")
+    if not info.get("has_hypothesis"):
+        missing.append("hypothesis")
+    return py_ver, missing
+
+
+def _ensure_docker_pydeps(
+    docker_bin: str,
+    image: str,
+    *,
+    pydeps_root: Path | None = None,
+    pip_cache_dir: Path | None = None,
+    wheelhouse_dir: Path | None = None,
+    timeout: float = 180.0,
+) -> Path | None:
+    """Populate a per-Python-version host cache dir when an image lacks pytest or hypothesis."""
+    py_ver, missing = _probe_docker_python_env(docker_bin, image)
+    if not missing:
+        return None
+
+    root = pydeps_root if pydeps_root is not None else _default_docker_pydeps_root()
+    pip_cache = pip_cache_dir if pip_cache_dir is not None else _default_docker_pip_cache_dir()
+    ver_tag = "py" + py_ver.replace(".", "")
+    deps_dir = root / ver_tag
+    deps_dir.mkdir(parents=True, exist_ok=True)
+    pip_cache.mkdir(parents=True, exist_ok=True)
+
+    sentinel = deps_dir / ".blindspec_pkgs.json"
+    installed: set[str] = set()
+    if sentinel.is_file():
+        try:
+            loaded = json.loads(sentinel.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                installed = {str(p) for p in loaded}
+        except (OSError, json.JSONDecodeError):
+            installed = set()
+
+    to_install = [pkg for pkg in missing if pkg not in installed]
+    if to_install:
+        mounts = [
+            "-v", f"{deps_dir}:/tmp/bs_pydeps",
+            "-v", f"{pip_cache}:/root/.cache/pip",
+        ]
+        if wheelhouse_dir is not None and wheelhouse_dir.is_dir():
+            mounts.extend(["-v", f"{wheelhouse_dir}:/tmp/bs_wheelhouse:ro"])
+        cmd = [
+            docker_bin,
+            "run",
+            "--rm",
+            *mounts,
+            image,
+            "bash",
+            "-lc",
+            _DOCKER_PY_INSTALL_SCRIPT,
+            "--",
+            *to_install,
+        ]
+        proc = _run_cmd(cmd, timeout=timeout)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to install {to_install} into {deps_dir} using {image}: "
+                f"{proc.stderr.strip() or proc.stdout.strip()}"
+            )
+        installed.update(to_install)
+        sentinel.write_text(json.dumps(sorted(installed)), encoding="utf-8")
+
+    return deps_dir
 
 
 def _build_swebench_docker_cmd(
@@ -584,6 +725,7 @@ def _build_swebench_docker_cmd(
     targets: list[str],
     gold_patch_file: Path | None = None,
     conftest_file: Path | None = None,
+    pydeps_dir: Path | None = None,
     wheelhouse_dir: Path | None = None,
 ) -> list[str]:
     """Build `docker run` command for an official SWE-bench image without clobbering /testbed."""
@@ -593,6 +735,8 @@ def _build_swebench_docker_cmd(
         mounts.extend(["-v", f"{gold_patch_file}:/tmp/blindspec_gold.patch:ro"])
     if conftest_file is not None and conftest_file.is_file():
         mounts.extend(["-v", f"{conftest_file}:/tmp/bs_conftest.py:ro"])
+    if pydeps_dir is not None and pydeps_dir.is_dir():
+        mounts.extend(["-v", f"{pydeps_dir}:/tmp/bs_pydeps:ro"])
     if wheelhouse_dir is not None and wheelhouse_dir.is_dir():
         mounts.extend(["-v", f"{wheelhouse_dir}:/tmp/bs_wheelhouse:ro"])
 
@@ -607,6 +751,7 @@ def _build_swebench_docker_cmd(
         docker_bin,
         "run",
         "--rm",
+        "--network=none",
         *env_args,
         *mounts,
         image,
@@ -633,9 +778,19 @@ def _run_python_in_docker(
     assert docker_bin is not None
     task_data = task or {}
     repo_slug = str(task_data.get("repo") or "")
+    instance_id = str(task_data.get("instance_id") or "")
     patch_text = str(task_data.get("patch") or "")
     raw_wheelhouse = (os.environ.get("BLINDSPEC_HYPOTHESIS_WHEEL_DIR") or "").strip()
     wheelhouse_dir = Path(raw_wheelhouse) if raw_wheelhouse else None
+
+    try:
+        pydeps_dir = _ensure_docker_pydeps(
+            docker_bin,
+            image,
+            wheelhouse_dir=wheelhouse_dir,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        return "error", "", str(exc)
 
     with tempfile.TemporaryDirectory(prefix="blindspec_dkr_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -644,7 +799,7 @@ def _run_python_in_docker(
             gold_patch_file = tmp_path / "gold.patch"
             gold_patch_file.write_text(patch_text, encoding="utf-8")
         conftest_file: Path | None = None
-        if not is_patch and repo_slug == "django/django":
+        if not is_patch and (repo_slug == "django/django" or instance_id.startswith("django__")):
             conftest_file = tmp_path / "conftest.py"
             conftest_file.write_text(_DJANGO_BOOTSTRAP_CONFTEST, encoding="utf-8")
 
@@ -658,6 +813,7 @@ def _run_python_in_docker(
             targets=targets,
             gold_patch_file=gold_patch_file,
             conftest_file=conftest_file,
+            pydeps_dir=pydeps_dir,
             wheelhouse_dir=wheelhouse_dir,
         )
         try:
@@ -683,11 +839,17 @@ def _run_python_in_fallback_docker(
     assert docker_bin is not None
 
     repo_slug = str(task.get("repo") or "").strip()
-    safe_name = repo_slug.replace("/", "__").replace("\\", "__") or "default"
-    deps_dir = cache_dir / "docker_py_deps" / safe_name
-    deps_dir.mkdir(parents=True, exist_ok=True)
     raw_wheelhouse = (os.environ.get("BLINDSPEC_HYPOTHESIS_WHEEL_DIR") or "").strip()
     wheelhouse_dir = Path(raw_wheelhouse) if raw_wheelhouse else None
+
+    try:
+        pydeps_dir = _ensure_docker_pydeps(
+            docker_bin,
+            image,
+            wheelhouse_dir=wheelhouse_dir,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        return "error", "", str(exc)
 
     with tempfile.TemporaryDirectory(prefix="blindspec_fb_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -709,9 +871,10 @@ def _run_python_in_fallback_docker(
 
         mounts = [
             "-v", f"{worktree}:/testbed",
-            "-v", f"{deps_dir}:/deps",
             "-v", f"{test_file}:{'/tmp/blindspec_test.patch' if is_patch else '/tmp/blindspec_test.py'}:ro",
         ]
+        if pydeps_dir is not None and pydeps_dir.is_dir():
+            mounts.extend(["-v", f"{pydeps_dir}:/tmp/bs_pydeps:ro"])
         if not is_patch and (repo_slug == "django/django" or (worktree / "django" / "conf").is_dir()):
             conftest_file = tmp_path / "conftest.py"
             conftest_file.write_text(_DJANGO_BOOTSTRAP_CONFTEST, encoding="utf-8")
@@ -723,6 +886,7 @@ def _run_python_in_fallback_docker(
             docker_bin,
             "run",
             "--rm",
+            "--network=none",
             "-e", f"BS_REPO={repo_slug}",
             "-e", f"BS_IS_PATCH={'1' if is_patch else '0'}",
             "-e", f"BS_TEST_BASENAME={test_file.name}",
@@ -902,10 +1066,74 @@ def _run_python_local(
         return _classify_pytest_exit(proc.returncode, proc.stdout, proc.stderr), proc.stdout, proc.stderr
 
 
+_REACT_IMPORT_RE = re.compile(
+    r"""(?:from\s+['"](?:react|react-dom|@testing-library/|@mui/|@material-ui/)[^'"]*['"]|"""
+    r"""require\(\s*['"](?:react|react-dom)['"]\s*\)|"""
+    r"""\bimport\s+(?:\*\s+as\s+)?React\b)""",
+)
+_REACT_DEFAULT_IMPORT_RE = re.compile(r"\bimport\s+(?:\*\s+as\s+)?React\b")
+_JSX_TAG_RE = re.compile(
+    r"(?:<>|</>|"
+    r"</[A-Za-z][A-Za-z0-9_.]*\s*>|"
+    r"<[A-Z][A-Za-z0-9_.]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|\{[^}]*\}))?)*\s*/>|"
+    r"<[a-z][a-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*\s*=\s*(?:\"[^\"]*\"|'[^']*'|\{[^}]*\}))+\s*/?>)",
+)
+_DOM_GLOBAL_RE = re.compile(
+    r"\b(?:document|window|HTMLElement|Element|navigator|localStorage|sessionStorage)\b"
+)
+
+
+def _ts_needs_jsx_and_dom(
+    test_file: Path,
+    test_code: str,
+    *,
+    task: dict[str, Any] | None = None,
+    repo_slug: str = "",
+) -> tuple[bool, bool, str]:
+    """Return (needs_jsx, needs_dom, jsx_mode) for TypeScript/TSX Vitest execution."""
+    task_data = task or {}
+    repo_lower = (repo_slug or str(task_data.get("repo") or "")).strip().lower()
+    target_files = [
+        str(p)
+        for p in (
+            *(task_data.get("source_files") or ()),
+            *(task_data.get("changed_files") or ()),
+        )
+    ]
+    is_tsx_target = any(p.lower().endswith((".tsx", ".jsx")) for p in target_files)
+    is_react_repo = repo_lower == "mui/material-ui"
+    imports_react = bool(_REACT_IMPORT_RE.search(test_code))
+    has_jsx_tag = bool(_JSX_TAG_RE.search(test_code))
+    needs_jsx = (
+        test_file.name.lower().endswith((".tsx", ".jsx"))
+        or is_tsx_target
+        or is_react_repo
+        or imports_react
+        or has_jsx_tag
+    )
+    uses_dom = bool(_DOM_GLOBAL_RE.search(test_code))
+    needs_dom = needs_jsx or uses_dom
+    jsx_mode = "transform" if _REACT_DEFAULT_IMPORT_RE.search(test_code) else "automatic"
+    return needs_jsx, needs_dom, jsx_mode
+
+
+def _write_vitest_config(worktree: Path, *, needs_jsx: bool, needs_dom: bool, jsx_mode: str) -> Path:
+    parts: list[str] = []
+    if needs_jsx:
+        parts.append(f'  esbuild: {{ jsx: "{jsx_mode}" }},')
+    if needs_dom:
+        parts.append('  test: { environment: "jsdom" },')
+    config_path = worktree / "__blindspec_vitest.config.mjs"
+    body = "export default {\n" + "\n".join(parts) + "\n};\n"
+    config_path.write_text(body, encoding="utf-8")
+    return config_path
+
+
 def _run_typescript_local(
     worktree: Path,
     test_file: Path,
     *,
+    task: dict[str, Any] | None = None,
     repo_slug: str = "",
     cache_dir: Path = DEFAULT_CACHE_DIR,
     ts_tools_dir: Path | None = None,
@@ -945,6 +1173,7 @@ def _run_typescript_local(
     )
     linked_nm: Path | None = None
     copied_test: Path | None = None
+    temp_config: Path | None = None
     try:
         wt_nm = worktree / "node_modules"
         if cached_nm is not None and cached_nm.is_dir() and not wt_nm.exists():
@@ -954,6 +1183,7 @@ def _run_typescript_local(
             except OSError:
                 linked_nm = None
 
+        extra_vitest_args: list[str] = []
         if is_patch:
             apply_proc = _run_cmd(
                 ["git", "apply", "--whitespace=nowarn", str(test_file)],
@@ -964,17 +1194,29 @@ def _run_typescript_local(
                 return "error", apply_proc.stdout, f"Failed to apply test_patch: {apply_proc.stderr.strip()}"
             target_arg: str | None = None
         else:
-            ext = ".test.tsx" if test_file.name.endswith(".tsx") else ".test.ts"
+            test_code = test_file.read_text(encoding="utf-8", errors="replace")
+            needs_jsx, needs_dom, jsx_mode = _ts_needs_jsx_and_dom(
+                test_file, test_code, task=task, repo_slug=repo_slug
+            )
+            ext = ".test.tsx" if needs_jsx else ".test.ts"
             copied_test = worktree / f"__blindspec_test__{ext}"
             shutil.copyfile(test_file, copied_test)
             target_arg = str(copied_test)
+            if needs_jsx or needs_dom:
+                temp_config = _write_vitest_config(
+                    worktree,
+                    needs_jsx=needs_jsx,
+                    needs_dom=needs_dom,
+                    jsx_mode=jsx_mode,
+                )
+                extra_vitest_args = ["--config", str(temp_config)]
 
         if local_vitest.is_file():
-            cmd = [str(local_vitest), "run"] + ([target_arg] if target_arg else [])
+            cmd = [str(local_vitest), "run", *extra_vitest_args] + ([target_arg] if target_arg else [])
         elif tools_vitest is not None and tools_vitest.is_file():
-            cmd = [str(tools_vitest), "run"] + ([target_arg] if target_arg else [])
+            cmd = [str(tools_vitest), "run", *extra_vitest_args] + ([target_arg] if target_arg else [])
         elif npx_bin:
-            cmd = [npx_bin, "--no-install", "vitest", "run"] + ([target_arg] if target_arg else [])
+            cmd = [npx_bin, "--no-install", "vitest", "run", *extra_vitest_args] + ([target_arg] if target_arg else [])
         elif npm_bin:
             cmd = [npm_bin, "test"] + (["--", target_arg] if target_arg else [])
         else:
@@ -1002,6 +1244,8 @@ def _run_typescript_local(
             return "error", proc.stdout, proc.stderr
         return "fail", proc.stdout, proc.stderr
     finally:
+        if temp_config is not None and temp_config.exists():
+            temp_config.unlink()
         if copied_test is not None and copied_test.exists():
             copied_test.unlink()
         if linked_nm is not None and linked_nm.is_symlink():
@@ -1142,6 +1386,7 @@ def run_task(
                     status, out, err = _run_typescript_local(
                         worktree,
                         test_file,
+                        task=task,
                         repo_slug=repo_slug,
                         cache_dir=cache_dir,
                         ts_tools_dir=ts_tools_dir,

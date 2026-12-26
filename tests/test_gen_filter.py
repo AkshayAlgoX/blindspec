@@ -992,3 +992,110 @@ def test_mode_prompts_and_fast_check_nested_counterexample() -> None:
     assert "Shrunk 14 time(s)" in ce
     assert "AssertionError:" in ce
     assert "\x1b[" not in ce
+
+
+def test_gemini_quota_exhausted_429_fast_failover_and_deprioritization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Quota-exhausted 429 skips dead key immediately without sleep and deprioritizes it for later calls."""
+    for var in (
+        "BLINDSPEC_PROVIDER",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_MODEL",
+        "BLINDSPEC_MODEL",
+        "BLINDSPEC_MIN_INTERVAL_S",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    _reset_llm_rate_state()
+    monkeypatch.setenv("BLINDSPEC_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "dead-key, live-key")
+    monkeypatch.setenv("BLINDSPEC_MIN_INTERVAL_S", "0")
+
+    sleeps: list[float] = []
+    seen_keys: list[str] = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+
+    def _err(body: bytes) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError(
+            url="https://generativelanguage.googleapis.com/v1beta/test",
+            code=429,
+            msg="Too Many Requests",
+            hdrs={},  # type: ignore[arg-type]
+            fp=io.BytesIO(body),
+        )
+
+    exhausted_body = (
+        b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED",'
+        b'"message":"You exceeded your current quota, please check your plan and billing details."}}'
+    )
+    rpm_body = (
+        b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED",'
+        b'"message":"Quota exceeded for GenerateRequestsPerMinutePerProjectPerModel (per minute)."}}'
+    )
+
+    # First call: dead-key hits quota exhaustion -> immediate failover to live-key (0 sleep).
+    # Second call: dead-key is already deprioritized -> only live-key is called.
+    outcomes: list[object] = [
+        _err(exhausted_body),
+        {"candidates": [{"content": {"parts": [{"text": "ok1"}]}}]},
+        {"candidates": [{"content": {"parts": [{"text": "ok2"}]}}]},
+    ]
+
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 60.0) -> _FakeHTTPResponse:
+        seen_keys.append(req.headers.get("X-goog-api-key", ""))
+        item = outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeHTTPResponse(item)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert call_llm("s", "1") == "ok1"
+    assert call_llm("s", "2") == "ok2"
+    assert seen_keys == ["dead-key", "live-key", "live-key"]
+    assert sleeps == []
+
+    # Transient per-minute 429 must NOT permanently ban a key.
+    _reset_llm_rate_state()
+    sleeps.clear()
+    seen_keys.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "rpm-key-a, rpm-key-b")
+    rpm_outcomes: list[object] = [
+        _err(rpm_body),
+        _err(rpm_body),
+        {"candidates": [{"content": {"parts": [{"text": "rpm-ok"}]}}]},
+    ]
+
+    def fake_urlopen_rpm(req: urllib.request.Request, timeout: float = 60.0) -> _FakeHTTPResponse:
+        seen_keys.append(req.headers.get("X-goog-api-key", ""))
+        item = rpm_outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeHTTPResponse(item)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen_rpm)
+    assert call_llm("s", "rpm") == "rpm-ok"
+    assert seen_keys == ["rpm-key-a", "rpm-key-b", "rpm-key-a"]
+    assert sleeps == [6.0]
+
+    # When ALL keys are quota-exhausted, fail fast on call 1 (0 sleep) and make 0 HTTP calls on call 2.
+    _reset_llm_rate_state()
+    sleeps.clear()
+    seen_keys.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "d1, d2")
+
+    def all_exhausted(req: urllib.request.Request, timeout: float = 60.0) -> _FakeHTTPResponse:
+        seen_keys.append(req.headers.get("X-goog-api-key", ""))
+        raise _err(exhausted_body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", all_exhausted)
+    with pytest.raises(RuntimeError, match="quota-exhausted"):
+        call_llm("s", "1")
+    assert seen_keys == ["d1", "d2"]
+    assert sleeps == []
+
+    with pytest.raises(RuntimeError, match="quota-exhausted"):
+        call_llm("s", "2")
+    assert seen_keys == ["d1", "d2"]
+    assert sleeps == []

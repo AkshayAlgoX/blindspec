@@ -630,3 +630,221 @@ def test_merge_shards_runs_without_third_party_imports(tmp_path: Path) -> None:
     assert combined[0]["condition"] == "C4_prop_c3_spec_ambiguity_filter"
     assert combined[0]["f2p_rate"] == "1.0000"
     assert combined[0]["precision"] == "1.0000"
+
+
+def test_docker_pydeps_probe_cache_network_none_and_django_conftest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docker runner probes Python version, caches pytest/hypothesis per version, and runs --network=none."""
+    pydeps_root = tmp_path / "pydeps"
+    pip_cache = tmp_path / "pip_cache"
+    monkeypatch.setenv("BLINDSPEC_PYDEPS_DIR", str(pydeps_root))
+    monkeypatch.setenv("BLINDSPEC_PIP_CACHE_DIR", str(pip_cache))
+    monkeypatch.setattr(sandbox_runner.shutil, "which", lambda name: "docker" if name == "docker" else None)
+
+    calls: list[list[str]] = []
+
+    def fake_run_cmd(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        joined = " ".join(args)
+        if "importlib.util.find_spec" in joined:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                '{"py_ver": "3.8", "has_pytest": false, "has_hypothesis": false}\n',
+                "",
+            )
+        if "pip install" in joined:
+            return subprocess.CompletedProcess(args, 0, "installed", "")
+        return subprocess.CompletedProcess(args, 0, "1 passed", "")
+
+    monkeypatch.setattr(sandbox_runner, "_run_cmd", fake_run_cmd)
+
+    test_file = tmp_path / "test_django_case.py"
+    test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    task = {"repo": "django/django", "instance_id": "django__django-11133", "base_commit": "abc123"}
+
+    # First run installs pytest + hypothesis into py38 cache, then executes test with --network=none.
+    status1, _out1, _err1 = sandbox_runner._run_python_in_docker(
+        "swebench/sweb.eval.x86_64.django_1776_django-11133:latest",
+        Path("."),
+        test_file,
+        task=task,
+        side="buggy",
+        is_patch=False,
+        targets=[],
+        timeout=30.0,
+    )
+    assert status1 == "pass"
+    probe_cmd = calls[0]
+    install_cmd = calls[1]
+    run_cmd = calls[2]
+    assert "--network=none" in probe_cmd
+    assert "--network=none" not in install_cmd
+    assert install_cmd[-2:] == ["pytest", "hypothesis"]
+    assert f"{pydeps_root / 'py38'}:/tmp/bs_pydeps" in install_cmd
+    assert f"{pip_cache}:/root/.cache/pip" in install_cmd
+    assert "--network=none" in run_cmd
+    assert f"{pydeps_root / 'py38'}:/tmp/bs_pydeps:ro" in run_cmd
+    assert any(tok.endswith(":/tmp/bs_conftest.py:ro") for tok in run_cmd)
+    assert "pip install" not in sandbox_runner._SWEBENCH_CONTAINER_SCRIPT
+
+    # Second run on the same Python version hits sentinel cache and skips pip install completely.
+    calls.clear()
+    status2, _out2, _err2 = sandbox_runner._run_python_in_docker(
+        "swebench/sweb.eval.x86_64.django_1776_django-11134:latest",
+        Path("."),
+        test_file,
+        task=task,
+        side="buggy",
+        is_patch=False,
+        targets=[],
+        timeout=30.0,
+    )
+    assert status2 == "pass"
+    assert len(calls) == 2
+    assert not any("pip install" in " ".join(c) for c in calls)
+    assert "--network=none" in calls[1]
+    assert f"{pydeps_root / 'py38'}:/tmp/bs_pydeps:ro" in calls[1]
+
+
+def test_typescript_jsx_tsx_and_jsdom_detection_and_plain_ts_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """React/MUI/TSX tests run as .test.tsx with JSX + jsdom config; plain TS stays untouched."""
+    tools_dir = tmp_path / "ts_tools"
+    bin_dir = tools_dir / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    vitest_bin = bin_dir / ("vitest.cmd" if os.name == "nt" else "vitest")
+    vitest_bin.write_text("", encoding="utf-8")
+
+    captured: list[tuple[list[str], str | None, str | None]] = []
+
+    def fake_run_cmd(args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        cfg_text = None
+        if "--config" in args:
+            cfg_path = Path(args[args.index("--config") + 1])
+            cfg_text = cfg_path.read_text(encoding="utf-8")
+        target = args[-1] if args[-1].endswith((".test.ts", ".test.tsx")) else None
+        captured.append((args, target, cfg_text))
+        return subprocess.CompletedProcess(args, 0, "ok", "")
+
+    monkeypatch.setattr(sandbox_runner, "_run_cmd", fake_run_cmd)
+
+    # 1. MUI / React classic import -> .test.tsx, jsx: "transform", environment: "jsdom"
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    mui_test = tmp_path / "generated.test.ts"
+    mui_test.write_text(
+        "import * as React from 'react';\n"
+        "import { expect, test } from 'vitest';\n"
+        "test('renders', () => { const el = <div>hi</div>; expect(el).toBeTruthy(); });\n",
+        encoding="utf-8",
+    )
+    status, _out, _err = sandbox_runner._run_typescript_local(
+        wt,
+        mui_test,
+        task={"repo": "mui/material-ui", "source_files": ["packages/lab/Timeline.tsx"]},
+        repo_slug="mui/material-ui",
+        ts_tools_dir=tools_dir,
+        is_patch=False,
+        timeout=10.0,
+    )
+    assert status == "pass"
+    args_mui, target_mui, cfg_mui = captured[-1]
+    assert target_mui is not None and target_mui.endswith("__blindspec_test__.test.tsx")
+    assert "--config" in args_mui
+    assert cfg_mui is not None and 'jsx: "transform"' in cfg_mui and 'environment: "jsdom"' in cfg_mui
+    assert not (wt / "__blindspec_vitest.config.mjs").exists()
+    assert not (wt / "__blindspec_test__.test.tsx").exists()
+
+    # 2. JSX without explicit React import -> automatic JSX transform
+    auto_test = tmp_path / "auto.test.ts"
+    auto_test.write_text(
+        "import { test, expect } from 'vitest';\n"
+        "test('auto', () => { expect(<span className=\"x\">ok</span>).toBeTruthy(); });\n",
+        encoding="utf-8",
+    )
+    sandbox_runner._run_typescript_local(
+        wt, auto_test, repo_slug="acme/ui", ts_tools_dir=tools_dir, is_patch=False, timeout=10.0
+    )
+    _args_auto, target_auto, cfg_auto = captured[-1]
+    assert target_auto is not None and target_auto.endswith("__blindspec_test__.test.tsx")
+    assert cfg_auto is not None and 'jsx: "automatic"' in cfg_auto and 'environment: "jsdom"' in cfg_auto
+
+    # 3. Plain TS repo with generics and comparisons -> stays .test.ts with no temp config
+    plain_test = tmp_path / "plain.test.ts"
+    plain_test.write_text(
+        "import { test, expect } from 'vitest';\n"
+        "test('math', () => { const m = new Map<string, number>(); expect(1 < 2 && m.size === 0).toBe(true); });\n",
+        encoding="utf-8",
+    )
+    sandbox_runner._run_typescript_local(
+        wt,
+        plain_test,
+        task={"repo": "darkreader/darkreader", "source_files": ["src/generators/utils/parse.ts"]},
+        repo_slug="darkreader/darkreader",
+        ts_tools_dir=tools_dir,
+        is_patch=False,
+        timeout=10.0,
+    )
+    args_plain, target_plain, cfg_plain = captured[-1]
+    assert target_plain is not None and target_plain.endswith("__blindspec_test__.test.ts")
+    assert "--config" not in args_plain
+    assert cfg_plain is None
+
+    # 4. Workflow installs jsdom and bumps cache key
+    wf_raw = (REPO_ROOT / ".github" / "workflows" / "benchmark_matrix.yml").read_text(encoding="utf-8")
+    assert "npm install --no-audit --no-fund vitest fast-check jsdom" in wf_raw
+    assert "blindspec-ts-tools-node20-vitest-fast-check-jsdom-v2" in wf_raw
+
+
+def test_leak_checker_excludes_boilerplate_imports_only() -> None:
+    """Generic React/test-runner imports do not trigger false leaks; real test assertions still fail."""
+    import masking
+
+    task = {
+        "problem_statement": "Component must align right.",
+        "fail_to_pass": [],
+        "patch": "+import * as React from 'react';\n+const secretInternalSentinelValue = 42;\n",
+        "test_patch": (
+            "+import * as React from 'react';\n"
+            "+import { describe, it, expect } from 'vitest';\n"
+            "+import * as fc from 'fast-check';\n"
+            "+import { render, screen } from '@testing-library/react';\n"
+            "+from hypothesis import given, strategies as st\n"
+            "+expect(rendered.getAttribute('data-align')).toBe('right');\n"
+        ),
+    }
+    clean_prompt = (
+        "import * as React from 'react';\n"
+        "import { describe, it, expect } from 'vitest';\n"
+        "import * as fc from 'fast-check';\n"
+        "import { render, screen } from '@testing-library/react';\n"
+        "from hypothesis import given, strategies as st\n"
+        "Component must align right."
+    )
+    ok, findings = masking.audit_prompt_leakage(clean_prompt, task, [], is_blind=True)
+    assert ok, f"Unexpected false-positive leak findings: {findings}"
+
+    leaked_test_prompt = clean_prompt + "\nexpect(rendered.getAttribute('data-align')).toBe('right');\n"
+    ok_test, findings_test = masking.audit_prompt_leakage(leaked_test_prompt, task, [], is_blind=True)
+    assert not ok_test
+    assert any(f.startswith("test_patch_line_leak:") for f in findings_test)
+
+    leaked_patch_prompt = clean_prompt + "\nconst secretInternalSentinelValue = 42;\n"
+    ok_patch, findings_patch = masking.audit_prompt_leakage(leaked_patch_prompt, task, [], is_blind=True)
+    assert not ok_patch
+    assert any(f.startswith("hidden_patch_line_leak:") for f in findings_patch)
+
+
+def test_gemini_35_flash_lite_pricing_lookup() -> None:
+    """run_eval.DEFAULT_PRICES_PER_1M includes verified gemini-3.5-flash-lite pricing."""
+    import run_eval
+
+    assert "gemini-3.5-flash-lite" in run_eval.DEFAULT_PRICES_PER_1M
+    in_price, out_price = run_eval.DEFAULT_PRICES_PER_1M["gemini-3.5-flash-lite"]
+    assert in_price == 0.30
+    assert out_price == 2.50
+    cost = run_eval.compute_cost(1_000_000, 1_000_000, in_price, out_price)
+    assert cost == pytest.approx(2.80)

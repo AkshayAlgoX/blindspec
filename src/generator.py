@@ -79,6 +79,7 @@ BACKOFF_SCHEDULE_S = (6.0, 12.0, 24.0, 48.0)
 _rate_limit_lock = threading.Lock()
 _gemini_key_cursor = 0
 _last_request_slots: dict[tuple[str, str], float] = {}
+_exhausted_keys: set[tuple[str, str]] = set()
 
 _TS_SUFFIXES = (".tsx", ".ts", ".mts", ".cts")
 _VALID_LANGUAGES = frozenset({"python", "typescript"})
@@ -360,11 +361,40 @@ def _parse_api_keys(raw: str) -> list[str]:
 
 
 def _reset_llm_rate_state() -> None:
-    """Reset round-robin key index and pacing state (intended for tests)."""
+    """Reset round-robin key index, pacing, and exhausted-key state (intended for tests)."""
     global _gemini_key_cursor
     with _rate_limit_lock:
         _gemini_key_cursor = 0
         _last_request_slots.clear()
+        _exhausted_keys.clear()
+
+
+def _mark_key_exhausted(provider: str, api_key: str) -> None:
+    with _rate_limit_lock:
+        _exhausted_keys.add((provider, api_key))
+
+
+def _is_quota_exhausted_429(exc: _RetryableHTTPError) -> bool:
+    """Distinguish exhausted-quota 429s (deprioritize key) from transient RPM 429s."""
+    if exc.code != 429:
+        return False
+    detail = (exc.detail or "").lower()
+    rpm_markers = ("per minute", "perminute", "requests per minute", "rpm")
+    hard_quota_markers = (
+        "exceeded your current quota",
+        "insufficient_quota",
+        "per day",
+        "perday",
+        "per_day",
+        "limit: 0",
+        "limit:0",
+        "billing",
+    )
+    if any(marker in detail for marker in hard_quota_markers):
+        return True
+    if any(marker in detail for marker in rpm_markers):
+        return False
+    return "resource_exhausted" in detail or "quota exceeded" in detail
 
 
 def _pick_starting_key_index(provider: str, num_keys: int) -> int:
@@ -581,29 +611,53 @@ def _post_json_with_retry(
     min_interval_s: float,
     max_retries: int = MAX_LLM_RETRIES,
 ) -> dict[str, Any]:
-    """POST JSON with pacing, round-robin Gemini key rotation, and 429/503 exponential backoff."""
+    """POST JSON with pacing, key rotation, quota-exhausted failover, and 429/503 backoff."""
     keys = api_keys or [""]
-    key_idx = _pick_starting_key_index(provider, len(keys))
+    with _rate_limit_lock:
+        dead_keys = {k for (p, k) in _exhausted_keys if p == provider}
+    active_keys = [k for k in keys if k not in dead_keys]
+    if not active_keys:
+        raise RuntimeError(
+            f"LLM HTTP 429 from {url}: all {len(keys)} {provider} API key(s) are quota-exhausted."
+        )
+
+    key_idx = _pick_starting_key_index(provider, len(active_keys))
     keys_tried_in_round = 0
     backoff_attempt = 0
+    transient_attempts = 0
+    exhausted_skips = 0
+    max_exhausted_skips = len(active_keys)
 
-    for attempt in range(max_retries + 1):
-        active_key = keys[key_idx]
+    while True:
+        active_key = active_keys[key_idx]
         _pace_request(provider, active_key, min_interval_s)
         try:
             return _post_json(url, headers_builder(active_key), payload, timeout=timeout)
         except _RetryableHTTPError as exc:
-            if attempt >= max_retries:
+            if _is_quota_exhausted_429(exc):
+                _mark_key_exhausted(provider, active_key)
+                active_keys.pop(key_idx)
+                exhausted_skips += 1
+                if not active_keys or exhausted_skips > max_exhausted_skips:
+                    raise RuntimeError(
+                        f"LLM HTTP 429 from {url}: all {len(keys)} {provider} API key(s) are quota-exhausted: {exc.detail}"
+                    ) from exc
+                key_idx %= len(active_keys)
+                keys_tried_in_round = 0
+                continue
+
+            if transient_attempts >= max_retries:
                 raise RuntimeError(
                     f"LLM HTTP {exc.code} from {url} after {max_retries + 1} attempts: {exc.detail}"
                 ) from exc
+            transient_attempts += 1
             keys_tried_in_round += 1
-            if exc.code == 429 and len(keys) > 1 and keys_tried_in_round < len(keys):
-                # Switch immediately to the next Gemini key before falling back to sleep.
-                key_idx = (key_idx + 1) % len(keys)
+            if exc.code == 429 and len(active_keys) > 1 and keys_tried_in_round < len(active_keys):
+                # Switch immediately to the next healthy key before falling back to sleep.
+                key_idx = (key_idx + 1) % len(active_keys)
                 continue
-            if exc.code == 429 and len(keys) > 1:
-                key_idx = (key_idx + 1) % len(keys)
+            if exc.code == 429 and len(active_keys) > 1:
+                key_idx = (key_idx + 1) % len(active_keys)
                 keys_tried_in_round = 0
             wait_s = (
                 exc.retry_after
@@ -612,8 +666,6 @@ def _post_json_with_retry(
             )
             backoff_attempt += 1
             time.sleep(wait_s)
-
-    raise RuntimeError(f"LLM request to {url} exhausted retries unexpectedly.")
 
 
 def call_llm_with_usage(

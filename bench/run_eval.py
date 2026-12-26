@@ -74,6 +74,7 @@ from constants import (  # noqa: E402
 from sandbox_runner import DEFAULT_CACHE_DIR, read_files_from_cache  # noqa: E402
 
 DEFAULT_PRICES_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
     "claude-3-5-sonnet-20241022": (3.00, 15.00),

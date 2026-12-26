@@ -294,14 +294,14 @@ jobs:
       - name: Enable Corepack
         run: corepack enable || true
 
-      - name: Restore cached vitest + fast-check tools
+      - name: Restore cached vitest + fast-check + jsdom tools
         id: cache-ts-tools
         uses: actions/cache@v4
         with:
           path: bench/.repo_cache/ts_tools/node_modules
-          key: blindspec-ts-tools-node20-vitest-fast-check-v1
+          key: blindspec-ts-tools-node20-vitest-fast-check-jsdom-v2
 
-      - name: Install shared vitest and fast-check tooling
+      - name: Install shared vitest, fast-check, and jsdom tooling
         if: steps.cache-ts-tools.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -310,7 +310,7 @@ jobs:
           if [ ! -f package.json ]; then
             npm init -y >/dev/null
           fi
-          npm install --no-audit --no-fund vitest fast-check
+          npm install --no-audit --no-fund vitest fast-check jsdom
 
       - name: Install BlindSpec dependencies
         run: |
