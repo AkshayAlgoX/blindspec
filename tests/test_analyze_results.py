@@ -1,0 +1,312 @@
+"""Unit and integration tests for bench/analyze_results.py."""
+
+from __future__ import annotations
+
+import csv
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from bench import analyze_results as ar  # noqa: E402
+
+
+def _make_record(
+    iid: str,
+    repo: str,
+    condition: str,
+    *,
+    eval_status: str = "ok",
+    buggy_status: str = "pass",
+    fixed_status: str = "pass",
+    prompt_tokens: int = 1000,
+    completion_tokens: int = 200,
+    filter_prompt_tokens: int = 0,
+    filter_completion_tokens: int = 0,
+    test_code: str = "",
+    buggy_out: str = "",
+    judge_details: list[dict] | None = None,
+    error: str = "",
+    language: str = "python",
+) -> dict:
+    f2p = (buggy_status == "fail" and fixed_status == "pass") if eval_status == "ok" else None
+    p2f = (fixed_status == "fail") if eval_status == "ok" else None
+    details = judge_details or []
+    return {
+        "instance_id": iid,
+        "repo": repo,
+        "language": language,
+        "mode": "live",
+        "model": "test-model",
+        "condition": condition,
+        "condition_label": condition,
+        "eval_status": eval_status,
+        "buggy_status": buggy_status,
+        "fixed_status": fixed_status,
+        "f2p_catch": f2p,
+        "p2f_false_positive": p2f,
+        "n_failing_tests": len(details),
+        "n_confirmed_tests": sum(1 for jd in details if jd.get("final_verdict") == "CONFIRMED_BUG"),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "filter_prompt_tokens": filter_prompt_tokens,
+        "filter_completion_tokens": filter_completion_tokens,
+        "token_cost_usd": 0.0,
+        "runtime_s": 1.5,
+        "schema_valid": True,
+        "leak_check_passed": True,
+        "test_code": test_code,
+        "buggy_out": buggy_out,
+        "judge_details": details,
+        "error": error,
+    }
+
+
+def _write_synthetic_logs(logs_dir: Path) -> None:
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    # Task 1: Suite rescue (C3 failed on fixed, C4_prop dropped bad test and achieved true F2P).
+    t1 = [
+        _make_record("org__repo-1", "org/repo", "C1", buggy_status="fail", fixed_status="fail", prompt_tokens=4000),
+        _make_record("org__repo-1", "org/repo", "C2", buggy_status="fail", fixed_status="pass", prompt_tokens=1500),
+        _make_record(
+            "org__repo-1",
+            "org/repo",
+            "C3",
+            buggy_status="fail",
+            fixed_status="fail",
+            prompt_tokens=1600,
+            test_code="def test_good():\n    assert 1 == 2\n\ndef test_bad():\n    assert 0 == 1\n",
+            buggy_out="___ test_good ___\nAssertionError: 1 != 2\n___ test_bad ___\nAssertionError: 0 != 1\n",
+        ),
+        _make_record(
+            "org__repo-1",
+            "org/repo",
+            "C4_c1",
+            buggy_status="fail",
+            fixed_status="fail",
+            prompt_tokens=4500,
+            filter_prompt_tokens=500,
+            judge_details=[
+                {
+                    "test_name": "test_c1",
+                    "symbol": "foo",
+                    "raw_verdict": "CONFIRMED_BUG",
+                    "raw_spec_quote": "must do X",
+                    "quote_verified": True,
+                    "final_verdict": "CONFIRMED_BUG",
+                    "drop_reason": "",
+                }
+            ],
+        ),
+        _make_record(
+            "org__repo-1",
+            "org/repo",
+            "C4_unit",
+            buggy_status="fail",
+            fixed_status="pass",
+            prompt_tokens=2000,
+            filter_prompt_tokens=500,
+            judge_details=[
+                {
+                    "test_name": "test_u",
+                    "symbol": "foo",
+                    "raw_verdict": "CONFIRMED_BUG",
+                    "raw_spec_quote": "must do X",
+                    "quote_verified": True,
+                    "final_verdict": "CONFIRMED_BUG",
+                    "drop_reason": "",
+                }
+            ],
+        ),
+        # Write an older stale C4_prop line first to test latest-record deduplication.
+        _make_record("org__repo-1", "org/repo", "C4_prop", buggy_status="pass", fixed_status="pass", prompt_tokens=99999),
+        _make_record(
+            "org__repo-1",
+            "org/repo",
+            "C4_prop",
+            buggy_status="fail",
+            fixed_status="pass",
+            prompt_tokens=2200,
+            filter_prompt_tokens=600,
+            judge_details=[
+                {
+                    "test_name": "test_good",
+                    "symbol": "foo",
+                    "raw_verdict": "CONFIRMED_BUG",
+                    "raw_spec_quote": "must do X",
+                    "quote_verified": True,
+                    "final_verdict": "CONFIRMED_BUG",
+                    "drop_reason": "",
+                },
+                {
+                    "test_name": "test_bad",
+                    "symbol": "foo",
+                    "raw_verdict": "TEST_ERROR",
+                    "raw_spec_quote": "",
+                    "quote_verified": False,
+                    "final_verdict": "TEST_ERROR",
+                    "drop_reason": "judge_said_TEST_ERROR",
+                },
+            ],
+        ),
+    ]
+    # Task 2: C1 & C4_c1 error excluded; C4_prop drops ambiguous test (no leak of test_code in child).
+    t2 = [
+        _make_record("org__other-2", "org/other", "C1", eval_status="error", prompt_tokens=50000, error="timeout"),
+        _make_record("org__other-2", "org/other", "C2", buggy_status="pass", fixed_status="fail", prompt_tokens=1200),
+        _make_record(
+            "org__other-2",
+            "org/other",
+            "C3",
+            buggy_status="pass",
+            fixed_status="fail",
+            prompt_tokens=1300,
+            test_code="def test_ambig():\n    assert False\n",
+            buggy_out="___ test_ambig ___\nAssertionError\n",
+        ),
+        _make_record("org__other-2", "org/other", "C4_c1", eval_status="error", prompt_tokens=0, error="no C1"),
+        _make_record("org__other-2", "org/other", "C4_unit", buggy_status="pass", fixed_status="pass", prompt_tokens=1700, filter_prompt_tokens=500),
+        _make_record(
+            "org__other-2",
+            "org/other",
+            "C4_prop",
+            buggy_status="pass",
+            fixed_status="pass",
+            prompt_tokens=1800,
+            filter_prompt_tokens=500,
+            test_code="",
+            buggy_out="",
+            judge_details=[
+                {
+                    "test_name": "test_ambig",
+                    "symbol": "bar",
+                    "raw_verdict": "AMBIGUOUS_SPEC",
+                    "raw_spec_quote": "",
+                    "quote_verified": False,
+                    "final_verdict": "AMBIGUOUS_SPEC",
+                    "drop_reason": "judge_said_AMBIGUOUS_SPEC",
+                }
+            ],
+        ),
+    ]
+    (logs_dir / "org__repo-1.jsonl").write_text("\n".join(json.dumps(r) for r in t1) + "\n", encoding="utf-8")
+    (logs_dir / "org__other-2.jsonl").write_text("\n".join(json.dumps(r) for r in t2) + "\n", encoding="utf-8")
+
+
+class AnalyzeResultsTests(unittest.TestCase):
+    def test_exact_mcnemar_and_wilson_math(self) -> None:
+        self.assertAlmostEqual(ar.exact_mcnemar_test(12, 0), 2 / 4096, places=12)
+        self.assertAlmostEqual(ar.exact_mcnemar_test(0, 12), 2 / 4096, places=12)
+        self.assertEqual(ar.exact_mcnemar_test(0, 0), 1.0)
+        self.assertEqual(ar.exact_mcnemar_test(5, 5), 1.0)
+        self.assertAlmostEqual(ar.exact_mcnemar_test(6, 1), 0.125, places=12)
+        # Large discordant sum exercises log-space path without overflow.
+        p_large = ar.exact_mcnemar_test(620, 580)
+        self.assertGreater(p_large, 0.0)
+        self.assertLess(p_large, 1.0)
+
+        self.assertEqual(ar.wilson_ci(0, 0), (None, None))
+        lo1, hi1 = ar.wilson_ci(8, 21)
+        lo2, hi2 = ar.wilson_ci(13, 21)
+        assert lo1 is not None and hi1 is not None and lo2 is not None and hi2 is not None
+        self.assertAlmostEqual(lo1, 1.0 - hi2, places=12)
+        self.assertAlmostEqual(hi1, 1.0 - lo2, places=12)
+        self.assertLess(lo1, 8 / 21)
+        self.assertGreater(hi1, 8 / 21)
+
+        adj = ar.holm_bonferroni({"a": 0.01, "b": 0.04, "c": 0.2})
+        self.assertAlmostEqual(adj["a"], 0.03)
+        self.assertAlmostEqual(adj["b"], 0.08)
+        self.assertAlmostEqual(adj["c"], 0.20)
+
+    def test_end_to_end_synthetic_logs_and_blinding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = Path(tmp) / "logs"
+            out_dir = Path(tmp) / "paper"
+            _write_synthetic_logs(logs_dir)
+
+            bundle = ar.analyze(
+                logs_dir,
+                out_dir,
+                audit_seed=7,
+                price_input_per_1m=1.0,
+                price_output_per_1m=2.0,
+            )
+
+            # Deduplication kept latest C4_prop record (not 99999 tokens).
+            self.assertEqual(bundle["conditions"]["C4_prop"]["total_prompt_tokens_eval"], 4000)
+            # Errored C1 task excluded from evaluated token totals.
+            self.assertEqual(bundle["conditions"]["C1"]["n_evaluated"], 1)
+            self.assertEqual(bundle["conditions"]["C1"]["total_prompt_tokens_eval"], 4000)
+            self.assertEqual(bundle["meta"]["n_common_evaluated"], 1)
+            # Suite-Rescue detection.
+            rescues = bundle["suite_rescues"]["C3_to_C4_prop"]
+            self.assertEqual([r["instance_id"] for r in rescues], ["org__repo-1"])
+            self.assertEqual(len(rescues[0]["kept_tests"]), 1)
+            self.assertEqual(len(rescues[0]["dropped_tests"]), 1)
+            # C4_c1 vs C4_prop classification.
+            counts = bundle["c4_c1_vs_c4_prop"]["counts"]
+            self.assertEqual(counts["c4_prop_only_f2p_c4_c1_fp"], 1)
+            self.assertEqual(counts["error_excluded"], 1)
+            # Per-repo breakdown.
+            self.assertEqual({r["repo"] for r in bundle["per_repo"]}, {"org/repo", "org/other"})
+            # Projected cost computed.
+            self.assertGreater(bundle["conditions"]["C4_prop"]["projected_cost_usd_eval"], 0.0)
+
+            # Verify blinded CSV leaks no verdicts/condition/fixed status and inherits parent test snippet.
+            with (out_dir / "audit_sample.csv").open(encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh)
+                fields = reader.fieldnames or []
+                rows = list(reader)
+            forbidden = {
+                "condition",
+                "condition_label",
+                "raw_verdict",
+                "final_verdict",
+                "raw_spec_quote",
+                "quote_verified",
+                "drop_reason",
+                "parent_fixed_status",
+                "c4_f2p_catch",
+                "c4_p2f_false_positive",
+            }
+            self.assertTrue(forbidden.isdisjoint(fields))
+            self.assertEqual(len(rows), 5)
+            ambig_row = next(r for r in rows if r["test_name"] == "test_ambig")
+            self.assertIn("def test_ambig()", ambig_row["test_code_snippet"])
+            self.assertIn("AssertionError", ambig_row["buggy_failure_excerpt"])
+
+            with (out_dir / "audit_key.csv").open(encoding="utf-8", newline="") as fh:
+                key_rows = list(csv.DictReader(fh))
+            self.assertEqual([r["audit_id"] for r in rows], [r["audit_id"] for r in key_rows])
+
+            # Deterministic stratified sampling.
+            out_dir2 = Path(tmp) / "paper2"
+            meta2 = ar.analyze(logs_dir, out_dir2, audit_seed=7, audit_size=3, skip_plots=True)
+            self.assertEqual(meta2["audit"]["n_sampled"], 3)
+            self.assertEqual(len(meta2["audit"]["verdict_counts_in_sample"]), 3)
+
+            # LaTeX sanity checks (balanced tabular env & uniform column count).
+            tex = (out_dir / "table_main.tex").read_text(encoding="utf-8")
+            self.assertIn(r"\begin{tabular}{lccrccccrrr}", tex)
+            self.assertIn(r"\end{tabular}", tex)
+            data_lines = [ln for ln in tex.splitlines() if ln.strip().endswith(r"\\")]
+            self.assertEqual(len(data_lines), 7)  # 1 header + 6 rows
+            for ln in data_lines:
+                self.assertEqual(ln.count("&"), 10)
+
+            # Verify PDF and PNG plot files exist with valid magic headers.
+            for stem in ("fig_2x3_ablation", "fig_precision_recall_tokens"):
+                pdf_bytes = (out_dir / f"{stem}.pdf").read_bytes()
+                png_bytes = (out_dir / f"{stem}.png").read_bytes()
+                self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+                self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+
+
+if __name__ == "__main__":
+    unittest.main()

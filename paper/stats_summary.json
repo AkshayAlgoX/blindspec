@@ -1,0 +1,2294 @@
+{
+  "meta": {
+    "logs_dir": "..\\blindspec\\bench\\logs\\tasks",
+    "mode": "live",
+    "n_tasks": 21,
+    "n_common_evaluated": 19,
+    "common_excluded_ids": [
+      "django__django-11400",
+      "django__django-11885"
+    ],
+    "conditions": [
+      "C1",
+      "C2",
+      "C3",
+      "C4_c1",
+      "C4_unit",
+      "C4_prop"
+    ],
+    "models": [
+      "gemini-3.5-flash-lite"
+    ],
+    "repo_counts": {
+      "django/django": 16,
+      "pallets/flask": 1,
+      "sphinx-doc/sphinx": 1,
+      "sympy/sympy": 3
+    }
+  },
+  "conditions": {
+    "C1": {
+      "condition": "C1",
+      "label": "C1 (Code-Aware)",
+      "n_tasks": 21,
+      "n_evaluated": 20,
+      "n_errors": 1,
+      "error_task_ids": [
+        "django__django-11400"
+      ],
+      "f2p_count": 5,
+      "f2p_denom": 20,
+      "f2p_rate": 0.25,
+      "f2p_ci95": [
+        0.11186170140766566,
+        0.46870087761874407
+      ],
+      "p2f_count": 12,
+      "p2f_denom": 20,
+      "p2f_rate": 0.6,
+      "p2f_ci95": [
+        0.38658150076225317,
+        0.7811934676271829
+      ],
+      "precision_denom": 17,
+      "precision": 0.29411764705882354,
+      "precision_ci95": [
+        0.1327998961029523,
+        0.5313311006653985
+      ],
+      "total_prompt_tokens_eval": 332562,
+      "total_completion_tokens_eval": 8047,
+      "total_tokens_eval": 340609,
+      "total_gen_tokens_eval": 340609,
+      "total_filter_prompt_tokens_eval": 0,
+      "total_filter_completion_tokens_eval": 0,
+      "total_filter_tokens_eval": 0,
+      "all_prompt_tokens": 424129,
+      "all_completion_tokens": 11199,
+      "all_total_tokens": 435328,
+      "avg_prompt_tokens_eval": 16628.1,
+      "avg_completion_tokens_eval": 402.35,
+      "avg_total_tokens_eval": 17030.45,
+      "avg_gen_tokens_eval": 17030.45,
+      "avg_filter_tokens_eval": 0.0,
+      "tokens_per_f2p": 68121.8,
+      "prompt_tokens_per_f2p": 66512.4,
+      "f2p_per_100k_tokens": 1.4679588619208537,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 46.6672857,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C2": {
+      "condition": "C2",
+      "label": "C2 (Blind Unit)",
+      "n_tasks": 21,
+      "n_evaluated": 20,
+      "n_errors": 1,
+      "error_task_ids": [
+        "django__django-11885"
+      ],
+      "f2p_count": 7,
+      "f2p_denom": 20,
+      "f2p_rate": 0.35,
+      "f2p_ci95": [
+        0.1811918241010821,
+        0.5671457233147637
+      ],
+      "p2f_count": 9,
+      "p2f_denom": 20,
+      "p2f_rate": 0.45,
+      "p2f_ci95": [
+        0.2581978582556243,
+        0.6579146575496577
+      ],
+      "precision_denom": 16,
+      "precision": 0.4375,
+      "precision_ci95": [
+        0.23098652405492354,
+        0.6682144360118811
+      ],
+      "total_prompt_tokens_eval": 110813,
+      "total_completion_tokens_eval": 9145,
+      "total_tokens_eval": 119958,
+      "total_gen_tokens_eval": 119958,
+      "total_filter_prompt_tokens_eval": 0,
+      "total_filter_completion_tokens_eval": 0,
+      "total_filter_tokens_eval": 0,
+      "all_prompt_tokens": 114522,
+      "all_completion_tokens": 9693,
+      "all_total_tokens": 124215,
+      "avg_prompt_tokens_eval": 5540.65,
+      "avg_completion_tokens_eval": 457.25,
+      "avg_total_tokens_eval": 5997.9,
+      "avg_gen_tokens_eval": 5997.9,
+      "avg_filter_tokens_eval": 0.0,
+      "tokens_per_f2p": 17136.85714285714,
+      "prompt_tokens_per_f2p": 15830.42857142857,
+      "f2p_per_100k_tokens": 5.835375714833525,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 40.0796411,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C3": {
+      "condition": "C3",
+      "label": "C3 (Blind Unit+Prop)",
+      "n_tasks": 21,
+      "n_evaluated": 21,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 5,
+      "f2p_denom": 21,
+      "f2p_rate": 0.23809523809523808,
+      "f2p_ci95": [
+        0.10628013022636465,
+        0.4509117368295076
+      ],
+      "p2f_count": 13,
+      "p2f_denom": 21,
+      "p2f_rate": 0.6190476190476191,
+      "p2f_ci95": [
+        0.4087865377511576,
+        0.7924898863143551
+      ],
+      "precision_denom": 18,
+      "precision": 0.2777777777777778,
+      "precision_ci95": [
+        0.12499753379553993,
+        0.5087265656029746
+      ],
+      "total_prompt_tokens_eval": 125361,
+      "total_completion_tokens_eval": 18495,
+      "total_tokens_eval": 143856,
+      "total_gen_tokens_eval": 143856,
+      "total_filter_prompt_tokens_eval": 0,
+      "total_filter_completion_tokens_eval": 0,
+      "total_filter_tokens_eval": 0,
+      "all_prompt_tokens": 125361,
+      "all_completion_tokens": 18495,
+      "all_total_tokens": 143856,
+      "avg_prompt_tokens_eval": 5969.571428571428,
+      "avg_completion_tokens_eval": 880.7142857142857,
+      "avg_total_tokens_eval": 6850.285714285715,
+      "avg_gen_tokens_eval": 6850.285714285715,
+      "avg_filter_tokens_eval": 0.0,
+      "tokens_per_f2p": 28771.2,
+      "prompt_tokens_per_f2p": 25072.2,
+      "f2p_per_100k_tokens": 3.4756979201423643,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 54.62715614285714,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C4_c1": {
+      "condition": "C4_c1",
+      "label": "C4_c1 (C1 + Filter)",
+      "n_tasks": 21,
+      "n_evaluated": 20,
+      "n_errors": 1,
+      "error_task_ids": [
+        "django__django-11400"
+      ],
+      "f2p_count": 4,
+      "f2p_denom": 20,
+      "f2p_rate": 0.2,
+      "f2p_ci95": [
+        0.08065766257979806,
+        0.41601743225189364
+      ],
+      "p2f_count": 4,
+      "p2f_denom": 20,
+      "p2f_rate": 0.2,
+      "p2f_ci95": [
+        0.08065766257979806,
+        0.41601743225189364
+      ],
+      "precision_denom": 8,
+      "precision": 0.5,
+      "precision_ci95": [
+        0.21521606221387757,
+        0.7847839377861224
+      ],
+      "total_prompt_tokens_eval": 418310,
+      "total_completion_tokens_eval": 9050,
+      "total_tokens_eval": 427360,
+      "total_gen_tokens_eval": 340609,
+      "total_filter_prompt_tokens_eval": 85748,
+      "total_filter_completion_tokens_eval": 1003,
+      "total_filter_tokens_eval": 86751,
+      "all_prompt_tokens": 418310,
+      "all_completion_tokens": 9050,
+      "all_total_tokens": 427360,
+      "avg_prompt_tokens_eval": 20915.5,
+      "avg_completion_tokens_eval": 452.5,
+      "avg_total_tokens_eval": 21368.0,
+      "avg_gen_tokens_eval": 17030.45,
+      "avg_filter_tokens_eval": 4337.55,
+      "tokens_per_f2p": 106840.0,
+      "prompt_tokens_per_f2p": 104577.5,
+      "f2p_per_100k_tokens": 0.9359790340696368,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 16.689108049999998,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C4_unit": {
+      "condition": "C4_unit",
+      "label": "C4_unit (C2 + Filter)",
+      "n_tasks": 21,
+      "n_evaluated": 20,
+      "n_errors": 1,
+      "error_task_ids": [
+        "django__django-11885"
+      ],
+      "f2p_count": 6,
+      "f2p_denom": 20,
+      "f2p_rate": 0.3,
+      "f2p_ci95": [
+        0.1454772448676043,
+        0.5189728183535235
+      ],
+      "p2f_count": 2,
+      "p2f_denom": 20,
+      "p2f_rate": 0.1,
+      "p2f_ci95": [
+        0.027866481213768224,
+        0.3010336452284873
+      ],
+      "precision_denom": 8,
+      "precision": 0.75,
+      "precision_ci95": [
+        0.40927543031016883,
+        0.9285207872478909
+      ],
+      "total_prompt_tokens_eval": 206268,
+      "total_completion_tokens_eval": 10234,
+      "total_tokens_eval": 216502,
+      "total_gen_tokens_eval": 119958,
+      "total_filter_prompt_tokens_eval": 95455,
+      "total_filter_completion_tokens_eval": 1089,
+      "total_filter_tokens_eval": 96544,
+      "all_prompt_tokens": 206268,
+      "all_completion_tokens": 10234,
+      "all_total_tokens": 216502,
+      "avg_prompt_tokens_eval": 10313.4,
+      "avg_completion_tokens_eval": 511.7,
+      "avg_total_tokens_eval": 10825.1,
+      "avg_gen_tokens_eval": 5997.9,
+      "avg_filter_tokens_eval": 4827.2,
+      "tokens_per_f2p": 36083.666666666664,
+      "prompt_tokens_per_f2p": 34378.0,
+      "f2p_per_100k_tokens": 2.771336985339627,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 15.1312646,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C4_prop": {
+      "condition": "C4_prop",
+      "label": "C4_prop (C3 + Filter)",
+      "n_tasks": 21,
+      "n_evaluated": 21,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 8,
+      "f2p_denom": 21,
+      "f2p_rate": 0.38095238095238093,
+      "f2p_ci95": [
+        0.20751011368564493,
+        0.5912134622488425
+      ],
+      "p2f_count": 1,
+      "p2f_denom": 21,
+      "p2f_rate": 0.047619047619047616,
+      "p2f_ci95": [
+        0.008455987809826399,
+        0.22669360074122563
+      ],
+      "precision_denom": 9,
+      "precision": 0.8888888888888888,
+      "precision_ci95": [
+        0.5650002944233439,
+        0.9801091123614551
+      ],
+      "total_prompt_tokens_eval": 227552,
+      "total_completion_tokens_eval": 20125,
+      "total_tokens_eval": 247677,
+      "total_gen_tokens_eval": 143856,
+      "total_filter_prompt_tokens_eval": 102191,
+      "total_filter_completion_tokens_eval": 1630,
+      "total_filter_tokens_eval": 103821,
+      "all_prompt_tokens": 227552,
+      "all_completion_tokens": 20125,
+      "all_total_tokens": 247677,
+      "avg_prompt_tokens_eval": 10835.809523809523,
+      "avg_completion_tokens_eval": 958.3333333333334,
+      "avg_total_tokens_eval": 11794.142857142857,
+      "avg_gen_tokens_eval": 6850.285714285715,
+      "avg_filter_tokens_eval": 4943.857142857143,
+      "tokens_per_f2p": 30959.625,
+      "prompt_tokens_per_f2p": 28444.0,
+      "f2p_per_100k_tokens": 3.230013283429628,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 17.817976142857145,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    }
+  },
+  "common_subset_conditions": {
+    "C1": {
+      "condition": "C1",
+      "label": "C1 (Code-Aware)",
+      "n_tasks": 19,
+      "n_evaluated": 19,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 5,
+      "f2p_denom": 19,
+      "f2p_rate": 0.2631578947368421,
+      "f2p_ci95": [
+        0.11806412346782508,
+        0.487915508978151
+      ],
+      "p2f_count": 11,
+      "p2f_denom": 19,
+      "p2f_rate": 0.5789473684210527,
+      "p2f_ci95": [
+        0.3627590353425504,
+        0.7685810871754576
+      ],
+      "precision_denom": 16,
+      "precision": 0.3125,
+      "precision_ci95": [
+        0.14164643854782039,
+        0.5559564416525933
+      ],
+      "total_prompt_tokens_eval": 323257,
+      "total_completion_tokens_eval": 7391,
+      "total_tokens_eval": 330648,
+      "total_gen_tokens_eval": 330648,
+      "total_filter_prompt_tokens_eval": 0,
+      "total_filter_completion_tokens_eval": 0,
+      "total_filter_tokens_eval": 0,
+      "all_prompt_tokens": 323257,
+      "all_completion_tokens": 7391,
+      "all_total_tokens": 330648,
+      "avg_prompt_tokens_eval": 17013.526315789473,
+      "avg_completion_tokens_eval": 389.0,
+      "avg_total_tokens_eval": 17402.526315789473,
+      "avg_gen_tokens_eval": 17402.526315789473,
+      "avg_filter_tokens_eval": 0.0,
+      "tokens_per_f2p": 66129.6,
+      "prompt_tokens_per_f2p": 64651.4,
+      "f2p_per_100k_tokens": 1.512182139314316,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 46.678811789473684,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C2": {
+      "condition": "C2",
+      "label": "C2 (Blind Unit)",
+      "n_tasks": 19,
+      "n_evaluated": 19,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 7,
+      "f2p_denom": 19,
+      "f2p_rate": 0.3684210526315789,
+      "f2p_ci95": [
+        0.19149512745135075,
+        0.5896046683519692
+      ],
+      "p2f_count": 8,
+      "p2f_denom": 19,
+      "p2f_rate": 0.42105263157894735,
+      "p2f_ci95": [
+        0.23141891282454238,
+        0.6372409646574496
+      ],
+      "precision_denom": 15,
+      "precision": 0.4666666666666667,
+      "precision_ci95": [
+        0.24809535365737387,
+        0.698830199745016
+      ],
+      "total_prompt_tokens_eval": 94843,
+      "total_completion_tokens_eval": 7805,
+      "total_tokens_eval": 102648,
+      "total_gen_tokens_eval": 102648,
+      "total_filter_prompt_tokens_eval": 0,
+      "total_filter_completion_tokens_eval": 0,
+      "total_filter_tokens_eval": 0,
+      "all_prompt_tokens": 94843,
+      "all_completion_tokens": 7805,
+      "all_total_tokens": 102648,
+      "avg_prompt_tokens_eval": 4991.736842105263,
+      "avg_completion_tokens_eval": 410.7894736842105,
+      "avg_total_tokens_eval": 5402.526315789473,
+      "avg_gen_tokens_eval": 5402.526315789473,
+      "avg_filter_tokens_eval": 0.0,
+      "tokens_per_f2p": 14664.0,
+      "prompt_tokens_per_f2p": 13549.0,
+      "f2p_per_100k_tokens": 6.819421713038734,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 37.68296973684211,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C3": {
+      "condition": "C3",
+      "label": "C3 (Blind Unit+Prop)",
+      "n_tasks": 19,
+      "n_evaluated": 19,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 5,
+      "f2p_denom": 19,
+      "f2p_rate": 0.2631578947368421,
+      "f2p_ci95": [
+        0.11806412346782508,
+        0.487915508978151
+      ],
+      "p2f_count": 11,
+      "p2f_denom": 19,
+      "p2f_rate": 0.5789473684210527,
+      "p2f_ci95": [
+        0.3627590353425504,
+        0.7685810871754576
+      ],
+      "precision_denom": 16,
+      "precision": 0.3125,
+      "precision_ci95": [
+        0.14164643854782039,
+        0.5559564416525933
+      ],
+      "total_prompt_tokens_eval": 104913,
+      "total_completion_tokens_eval": 15111,
+      "total_tokens_eval": 120024,
+      "total_gen_tokens_eval": 120024,
+      "total_filter_prompt_tokens_eval": 0,
+      "total_filter_completion_tokens_eval": 0,
+      "total_filter_tokens_eval": 0,
+      "all_prompt_tokens": 104913,
+      "all_completion_tokens": 15111,
+      "all_total_tokens": 120024,
+      "avg_prompt_tokens_eval": 5521.736842105263,
+      "avg_completion_tokens_eval": 795.3157894736842,
+      "avg_total_tokens_eval": 6317.0526315789475,
+      "avg_gen_tokens_eval": 6317.0526315789475,
+      "avg_filter_tokens_eval": 0.0,
+      "tokens_per_f2p": 24004.8,
+      "prompt_tokens_per_f2p": 20982.6,
+      "f2p_per_100k_tokens": 4.1658334999666735,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 51.78137963157895,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C4_c1": {
+      "condition": "C4_c1",
+      "label": "C4_c1 (C1 + Filter)",
+      "n_tasks": 19,
+      "n_evaluated": 19,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 4,
+      "f2p_denom": 19,
+      "f2p_rate": 0.21052631578947367,
+      "f2p_ci95": [
+        0.08507676632916253,
+        0.43334278443814167
+      ],
+      "p2f_count": 4,
+      "p2f_denom": 19,
+      "p2f_rate": 0.21052631578947367,
+      "p2f_ci95": [
+        0.08507676632916253,
+        0.43334278443814167
+      ],
+      "precision_denom": 8,
+      "precision": 0.5,
+      "precision_ci95": [
+        0.21521606221387757,
+        0.7847839377861224
+      ],
+      "total_prompt_tokens_eval": 405836,
+      "total_completion_tokens_eval": 8327,
+      "total_tokens_eval": 414163,
+      "total_gen_tokens_eval": 330648,
+      "total_filter_prompt_tokens_eval": 82579,
+      "total_filter_completion_tokens_eval": 936,
+      "total_filter_tokens_eval": 83515,
+      "all_prompt_tokens": 405836,
+      "all_completion_tokens": 8327,
+      "all_total_tokens": 414163,
+      "avg_prompt_tokens_eval": 21359.78947368421,
+      "avg_completion_tokens_eval": 438.2631578947368,
+      "avg_total_tokens_eval": 21798.052631578947,
+      "avg_gen_tokens_eval": 17402.526315789473,
+      "avg_filter_tokens_eval": 4395.526315789473,
+      "tokens_per_f2p": 103540.75,
+      "prompt_tokens_per_f2p": 101459.0,
+      "f2p_per_100k_tokens": 0.9658033189831057,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 17.479914368421053,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C4_unit": {
+      "condition": "C4_unit",
+      "label": "C4_unit (C2 + Filter)",
+      "n_tasks": 19,
+      "n_evaluated": 19,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 6,
+      "f2p_denom": 19,
+      "f2p_rate": 0.3157894736842105,
+      "f2p_ci95": [
+        0.1536437908779228,
+        0.5398959232467253
+      ],
+      "p2f_count": 2,
+      "p2f_denom": 19,
+      "p2f_rate": 0.10526315789473684,
+      "p2f_ci95": [
+        0.02935856029887013,
+        0.31394082711109006
+      ],
+      "precision_denom": 8,
+      "precision": 0.75,
+      "precision_ci95": [
+        0.40927543031016883,
+        0.9285207872478909
+      ],
+      "total_prompt_tokens_eval": 178695,
+      "total_completion_tokens_eval": 8820,
+      "total_tokens_eval": 187515,
+      "total_gen_tokens_eval": 102648,
+      "total_filter_prompt_tokens_eval": 83852,
+      "total_filter_completion_tokens_eval": 1015,
+      "total_filter_tokens_eval": 84867,
+      "all_prompt_tokens": 178695,
+      "all_completion_tokens": 8820,
+      "all_total_tokens": 187515,
+      "avg_prompt_tokens_eval": 9405.0,
+      "avg_completion_tokens_eval": 464.2105263157895,
+      "avg_total_tokens_eval": 9869.21052631579,
+      "avg_gen_tokens_eval": 5402.526315789473,
+      "avg_filter_tokens_eval": 4466.684210526316,
+      "tokens_per_f2p": 31252.5,
+      "prompt_tokens_per_f2p": 29782.5,
+      "f2p_per_100k_tokens": 3.1997440204783616,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 15.847980368421053,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    },
+    "C4_prop": {
+      "condition": "C4_prop",
+      "label": "C4_prop (C3 + Filter)",
+      "n_tasks": 19,
+      "n_evaluated": 19,
+      "n_errors": 0,
+      "error_task_ids": [],
+      "f2p_count": 8,
+      "f2p_denom": 19,
+      "f2p_rate": 0.42105263157894735,
+      "f2p_ci95": [
+        0.23141891282454238,
+        0.6372409646574496
+      ],
+      "p2f_count": 1,
+      "p2f_denom": 19,
+      "p2f_rate": 0.05263157894736842,
+      "p2f_ci95": [
+        0.009351994062300362,
+        0.24638731166898786
+      ],
+      "precision_denom": 9,
+      "precision": 0.8888888888888888,
+      "precision_ci95": [
+        0.5650002944233439,
+        0.9801091123614551
+      ],
+      "total_prompt_tokens_eval": 191978,
+      "total_completion_tokens_eval": 16620,
+      "total_tokens_eval": 208598,
+      "total_gen_tokens_eval": 120024,
+      "total_filter_prompt_tokens_eval": 87065,
+      "total_filter_completion_tokens_eval": 1509,
+      "total_filter_tokens_eval": 88574,
+      "all_prompt_tokens": 191978,
+      "all_completion_tokens": 16620,
+      "all_total_tokens": 208598,
+      "avg_prompt_tokens_eval": 10104.105263157895,
+      "avg_completion_tokens_eval": 874.7368421052631,
+      "avg_total_tokens_eval": 10978.842105263158,
+      "avg_gen_tokens_eval": 6317.0526315789475,
+      "avg_filter_tokens_eval": 4661.789473684211,
+      "tokens_per_f2p": 26074.75,
+      "prompt_tokens_per_f2p": 23997.25,
+      "f2p_per_100k_tokens": 3.8351278535748183,
+      "logged_cost_usd_eval": 0.0,
+      "projected_cost_usd_eval": null,
+      "avg_runtime_s_eval": 19.241840789473684,
+      "schema_valid_rate": 1.0,
+      "leak_check_pass_rate": 1.0
+    }
+  },
+  "key_mcnemar": [
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_c1",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 4,
+      "a_only": 1,
+      "b_only": 0,
+      "both_false": 15,
+      "rate_a": 0.25,
+      "rate_b": 0.2,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_c1",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 4,
+      "a_only": 8,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6,
+      "rate_b": 0.2,
+      "delta_b_minus_a": -0.4,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.0078125
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_unit",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 6,
+      "a_only": 1,
+      "b_only": 0,
+      "both_false": 13,
+      "rate_a": 0.35,
+      "rate_b": 0.3,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_unit",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 2,
+      "a_only": 7,
+      "b_only": 0,
+      "both_false": 11,
+      "rate_a": 0.45,
+      "rate_b": 0.1,
+      "delta_b_minus_a": -0.35,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.015625
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 21,
+      "both_true": 4,
+      "a_only": 1,
+      "b_only": 4,
+      "both_false": 12,
+      "rate_a": 0.23809523809523808,
+      "rate_b": 0.38095238095238093,
+      "delta_b_minus_a": 0.14285714285714285,
+      "odds_ratio_a_over_b": 0.25,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 21,
+      "both_true": 1,
+      "a_only": 12,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6190476190476191,
+      "rate_b": 0.047619047619047616,
+      "delta_b_minus_a": -0.5714285714285714,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.00048828125
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C2",
+      "metric": "f2p_catch",
+      "n_paired": 19,
+      "both_true": 4,
+      "a_only": 1,
+      "b_only": 3,
+      "both_false": 11,
+      "rate_a": 0.2631578947368421,
+      "rate_b": 0.3684210526315789,
+      "delta_b_minus_a": 0.10526315789473684,
+      "odds_ratio_a_over_b": 0.3333333333333333,
+      "p_exact": 0.625
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C2",
+      "metric": "p2f_false_positive",
+      "n_paired": 19,
+      "both_true": 7,
+      "a_only": 4,
+      "b_only": 1,
+      "both_false": 7,
+      "rate_a": 0.5789473684210527,
+      "rate_b": 0.42105263157894735,
+      "delta_b_minus_a": -0.15789473684210525,
+      "odds_ratio_a_over_b": 4.0,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C3",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 1,
+      "a_only": 4,
+      "b_only": 4,
+      "both_false": 11,
+      "rate_a": 0.25,
+      "rate_b": 0.25,
+      "delta_b_minus_a": 0.0,
+      "odds_ratio_a_over_b": 1.0,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C3",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 9,
+      "a_only": 3,
+      "b_only": 3,
+      "both_false": 5,
+      "rate_a": 0.6,
+      "rate_b": 0.6,
+      "delta_b_minus_a": 0.0,
+      "odds_ratio_a_over_b": 1.0,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C3",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 3,
+      "a_only": 4,
+      "b_only": 2,
+      "both_false": 11,
+      "rate_a": 0.35,
+      "rate_b": 0.25,
+      "delta_b_minus_a": -0.1,
+      "odds_ratio_a_over_b": 2.0,
+      "p_exact": 0.6875
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C3",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 8,
+      "a_only": 1,
+      "b_only": 4,
+      "both_false": 7,
+      "rate_a": 0.45,
+      "rate_b": 0.6,
+      "delta_b_minus_a": 0.15,
+      "odds_ratio_a_over_b": 0.25,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_unit",
+      "metric": "f2p_catch",
+      "n_paired": 19,
+      "both_true": 2,
+      "a_only": 2,
+      "b_only": 4,
+      "both_false": 11,
+      "rate_a": 0.21052631578947367,
+      "rate_b": 0.3157894736842105,
+      "delta_b_minus_a": 0.10526315789473684,
+      "odds_ratio_a_over_b": 0.5,
+      "p_exact": 0.6875
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_unit",
+      "metric": "p2f_false_positive",
+      "n_paired": 19,
+      "both_true": 1,
+      "a_only": 3,
+      "b_only": 1,
+      "both_false": 14,
+      "rate_a": 0.21052631578947367,
+      "rate_b": 0.10526315789473684,
+      "delta_b_minus_a": -0.10526315789473684,
+      "odds_ratio_a_over_b": 3.0,
+      "p_exact": 0.625
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 2,
+      "a_only": 2,
+      "b_only": 6,
+      "both_false": 10,
+      "rate_a": 0.2,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.2,
+      "odds_ratio_a_over_b": 0.3333333333333333,
+      "p_exact": 0.2890625
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 0,
+      "a_only": 4,
+      "b_only": 1,
+      "both_false": 15,
+      "rate_a": 0.2,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.15,
+      "odds_ratio_a_over_b": 4.0,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C4_unit",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 5,
+      "a_only": 1,
+      "b_only": 3,
+      "both_false": 11,
+      "rate_a": 0.3,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.1,
+      "odds_ratio_a_over_b": 0.3333333333333333,
+      "p_exact": 0.625
+    },
+    {
+      "cond_a": "C4_unit",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 0,
+      "a_only": 2,
+      "b_only": 1,
+      "both_false": 17,
+      "rate_a": 0.1,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": 2.0,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 3,
+      "a_only": 2,
+      "b_only": 5,
+      "both_false": 10,
+      "rate_a": 0.25,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.15,
+      "odds_ratio_a_over_b": 0.4,
+      "p_exact": 0.453125
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 1,
+      "a_only": 11,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.55,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.0009765625
+    }
+  ],
+  "all_pairwise_mcnemar": [
+    {
+      "cond_a": "C1",
+      "cond_b": "C2",
+      "metric": "f2p_catch",
+      "n_paired": 19,
+      "both_true": 4,
+      "a_only": 1,
+      "b_only": 3,
+      "both_false": 11,
+      "rate_a": 0.2631578947368421,
+      "rate_b": 0.3684210526315789,
+      "delta_b_minus_a": 0.10526315789473684,
+      "odds_ratio_a_over_b": 0.3333333333333333,
+      "p_exact": 0.625
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C2",
+      "metric": "p2f_false_positive",
+      "n_paired": 19,
+      "both_true": 7,
+      "a_only": 4,
+      "b_only": 1,
+      "both_false": 7,
+      "rate_a": 0.5789473684210527,
+      "rate_b": 0.42105263157894735,
+      "delta_b_minus_a": -0.15789473684210525,
+      "odds_ratio_a_over_b": 4.0,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C3",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 1,
+      "a_only": 4,
+      "b_only": 4,
+      "both_false": 11,
+      "rate_a": 0.25,
+      "rate_b": 0.25,
+      "delta_b_minus_a": 0.0,
+      "odds_ratio_a_over_b": 1.0,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C3",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 9,
+      "a_only": 3,
+      "b_only": 3,
+      "both_false": 5,
+      "rate_a": 0.6,
+      "rate_b": 0.6,
+      "delta_b_minus_a": 0.0,
+      "odds_ratio_a_over_b": 1.0,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_c1",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 4,
+      "a_only": 1,
+      "b_only": 0,
+      "both_false": 15,
+      "rate_a": 0.25,
+      "rate_b": 0.2,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_c1",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 4,
+      "a_only": 8,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6,
+      "rate_b": 0.2,
+      "delta_b_minus_a": -0.4,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.0078125
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_unit",
+      "metric": "f2p_catch",
+      "n_paired": 19,
+      "both_true": 3,
+      "a_only": 2,
+      "b_only": 3,
+      "both_false": 11,
+      "rate_a": 0.2631578947368421,
+      "rate_b": 0.3157894736842105,
+      "delta_b_minus_a": 0.05263157894736842,
+      "odds_ratio_a_over_b": 0.6666666666666666,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_unit",
+      "metric": "p2f_false_positive",
+      "n_paired": 19,
+      "both_true": 2,
+      "a_only": 9,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.5789473684210527,
+      "rate_b": 0.10526315789473684,
+      "delta_b_minus_a": -0.47368421052631576,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.00390625
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 3,
+      "a_only": 2,
+      "b_only": 5,
+      "both_false": 10,
+      "rate_a": 0.25,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.15,
+      "odds_ratio_a_over_b": 0.4,
+      "p_exact": 0.453125
+    },
+    {
+      "cond_a": "C1",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 1,
+      "a_only": 11,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.55,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.0009765625
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C3",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 3,
+      "a_only": 4,
+      "b_only": 2,
+      "both_false": 11,
+      "rate_a": 0.35,
+      "rate_b": 0.25,
+      "delta_b_minus_a": -0.1,
+      "odds_ratio_a_over_b": 2.0,
+      "p_exact": 0.6875
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C3",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 8,
+      "a_only": 1,
+      "b_only": 4,
+      "both_false": 7,
+      "rate_a": 0.45,
+      "rate_b": 0.6,
+      "delta_b_minus_a": 0.15,
+      "odds_ratio_a_over_b": 0.25,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_c1",
+      "metric": "f2p_catch",
+      "n_paired": 19,
+      "both_true": 3,
+      "a_only": 4,
+      "b_only": 1,
+      "both_false": 11,
+      "rate_a": 0.3684210526315789,
+      "rate_b": 0.21052631578947367,
+      "delta_b_minus_a": -0.15789473684210525,
+      "odds_ratio_a_over_b": 4.0,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_c1",
+      "metric": "p2f_false_positive",
+      "n_paired": 19,
+      "both_true": 1,
+      "a_only": 7,
+      "b_only": 3,
+      "both_false": 8,
+      "rate_a": 0.42105263157894735,
+      "rate_b": 0.21052631578947367,
+      "delta_b_minus_a": -0.21052631578947367,
+      "odds_ratio_a_over_b": 2.3333333333333335,
+      "p_exact": 0.34375
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_unit",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 6,
+      "a_only": 1,
+      "b_only": 0,
+      "both_false": 13,
+      "rate_a": 0.35,
+      "rate_b": 0.3,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_unit",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 2,
+      "a_only": 7,
+      "b_only": 0,
+      "both_false": 11,
+      "rate_a": 0.45,
+      "rate_b": 0.1,
+      "delta_b_minus_a": -0.35,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.015625
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 5,
+      "a_only": 2,
+      "b_only": 3,
+      "both_false": 10,
+      "rate_a": 0.35,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.05,
+      "odds_ratio_a_over_b": 0.6666666666666666,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C2",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 1,
+      "a_only": 8,
+      "b_only": 0,
+      "both_false": 11,
+      "rate_a": 0.45,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.4,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.0078125
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_c1",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 0,
+      "a_only": 5,
+      "b_only": 4,
+      "both_false": 11,
+      "rate_a": 0.25,
+      "rate_b": 0.2,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": 1.25,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_c1",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 2,
+      "a_only": 10,
+      "b_only": 2,
+      "both_false": 6,
+      "rate_a": 0.6,
+      "rate_b": 0.2,
+      "delta_b_minus_a": -0.4,
+      "odds_ratio_a_over_b": 5.0,
+      "p_exact": 0.03857421875
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_unit",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 3,
+      "a_only": 2,
+      "b_only": 3,
+      "both_false": 12,
+      "rate_a": 0.25,
+      "rate_b": 0.3,
+      "delta_b_minus_a": 0.05,
+      "odds_ratio_a_over_b": 0.6666666666666666,
+      "p_exact": 1.0
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_unit",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 2,
+      "a_only": 10,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6,
+      "rate_b": 0.1,
+      "delta_b_minus_a": -0.5,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.001953125
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 21,
+      "both_true": 4,
+      "a_only": 1,
+      "b_only": 4,
+      "both_false": 12,
+      "rate_a": 0.23809523809523808,
+      "rate_b": 0.38095238095238093,
+      "delta_b_minus_a": 0.14285714285714285,
+      "odds_ratio_a_over_b": 0.25,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C3",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 21,
+      "both_true": 1,
+      "a_only": 12,
+      "b_only": 0,
+      "both_false": 8,
+      "rate_a": 0.6190476190476191,
+      "rate_b": 0.047619047619047616,
+      "delta_b_minus_a": -0.5714285714285714,
+      "odds_ratio_a_over_b": "inf",
+      "p_exact": 0.00048828125
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_unit",
+      "metric": "f2p_catch",
+      "n_paired": 19,
+      "both_true": 2,
+      "a_only": 2,
+      "b_only": 4,
+      "both_false": 11,
+      "rate_a": 0.21052631578947367,
+      "rate_b": 0.3157894736842105,
+      "delta_b_minus_a": 0.10526315789473684,
+      "odds_ratio_a_over_b": 0.5,
+      "p_exact": 0.6875
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_unit",
+      "metric": "p2f_false_positive",
+      "n_paired": 19,
+      "both_true": 1,
+      "a_only": 3,
+      "b_only": 1,
+      "both_false": 14,
+      "rate_a": 0.21052631578947367,
+      "rate_b": 0.10526315789473684,
+      "delta_b_minus_a": -0.10526315789473684,
+      "odds_ratio_a_over_b": 3.0,
+      "p_exact": 0.625
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 2,
+      "a_only": 2,
+      "b_only": 6,
+      "both_false": 10,
+      "rate_a": 0.2,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.2,
+      "odds_ratio_a_over_b": 0.3333333333333333,
+      "p_exact": 0.2890625
+    },
+    {
+      "cond_a": "C4_c1",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 0,
+      "a_only": 4,
+      "b_only": 1,
+      "both_false": 15,
+      "rate_a": 0.2,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.15,
+      "odds_ratio_a_over_b": 4.0,
+      "p_exact": 0.375
+    },
+    {
+      "cond_a": "C4_unit",
+      "cond_b": "C4_prop",
+      "metric": "f2p_catch",
+      "n_paired": 20,
+      "both_true": 5,
+      "a_only": 1,
+      "b_only": 3,
+      "both_false": 11,
+      "rate_a": 0.3,
+      "rate_b": 0.4,
+      "delta_b_minus_a": 0.1,
+      "odds_ratio_a_over_b": 0.3333333333333333,
+      "p_exact": 0.625
+    },
+    {
+      "cond_a": "C4_unit",
+      "cond_b": "C4_prop",
+      "metric": "p2f_false_positive",
+      "n_paired": 20,
+      "both_true": 0,
+      "a_only": 2,
+      "b_only": 1,
+      "both_false": 17,
+      "rate_a": 0.1,
+      "rate_b": 0.05,
+      "delta_b_minus_a": -0.05,
+      "odds_ratio_a_over_b": 2.0,
+      "p_exact": 1.0
+    }
+  ],
+  "holm_filter_adjusted": {
+    "f2p_catch": {
+      "C3_vs_C4_prop": 1.0,
+      "C1_vs_C4_c1": 1.0,
+      "C2_vs_C4_unit": 1.0
+    },
+    "p2f_false_positive": {
+      "C3_vs_C4_prop": 0.00146484375,
+      "C1_vs_C4_c1": 0.015625,
+      "C2_vs_C4_unit": 0.015625
+    }
+  },
+  "per_repo": [
+    {
+      "repo": "django/django",
+      "n_tasks": 16,
+      "conditions": {
+        "C1": {
+          "n_eval": 15,
+          "f2p_count": 4,
+          "p2f_count": 9,
+          "f2p_rate": 0.26666666666666666,
+          "p2f_rate": 0.6,
+          "precision": 0.3076923076923077,
+          "avg_total_tokens_eval": 20607.4
+        },
+        "C2": {
+          "n_eval": 15,
+          "f2p_count": 5,
+          "p2f_count": 7,
+          "f2p_rate": 0.3333333333333333,
+          "p2f_rate": 0.4666666666666667,
+          "precision": 0.4166666666666667,
+          "avg_total_tokens_eval": 6873.0
+        },
+        "C3": {
+          "n_eval": 16,
+          "f2p_count": 4,
+          "p2f_count": 10,
+          "f2p_rate": 0.25,
+          "p2f_rate": 0.625,
+          "precision": 0.2857142857142857,
+          "avg_total_tokens_eval": 7852.25
+        },
+        "C4_c1": {
+          "n_eval": 15,
+          "f2p_count": 3,
+          "p2f_count": 2,
+          "f2p_rate": 0.2,
+          "p2f_rate": 0.13333333333333333,
+          "precision": 0.6,
+          "avg_total_tokens_eval": 25428.066666666666
+        },
+        "C4_unit": {
+          "n_eval": 15,
+          "f2p_count": 5,
+          "p2f_count": 1,
+          "f2p_rate": 0.3333333333333333,
+          "p2f_rate": 0.06666666666666667,
+          "precision": 0.8333333333333334,
+          "avg_total_tokens_eval": 12330.866666666667
+        },
+        "C4_prop": {
+          "n_eval": 16,
+          "f2p_count": 5,
+          "p2f_count": 1,
+          "f2p_rate": 0.3125,
+          "p2f_rate": 0.0625,
+          "precision": 0.8333333333333334,
+          "avg_total_tokens_eval": 13313.625
+        }
+      }
+    },
+    {
+      "repo": "sympy/sympy",
+      "n_tasks": 3,
+      "conditions": {
+        "C1": {
+          "n_eval": 3,
+          "f2p_count": 1,
+          "p2f_count": 2,
+          "f2p_rate": 0.3333333333333333,
+          "p2f_rate": 0.6666666666666666,
+          "precision": 0.3333333333333333,
+          "avg_total_tokens_eval": 7680.0
+        },
+        "C2": {
+          "n_eval": 3,
+          "f2p_count": 1,
+          "p2f_count": 2,
+          "f2p_rate": 0.3333333333333333,
+          "p2f_rate": 0.6666666666666666,
+          "precision": 0.3333333333333333,
+          "avg_total_tokens_eval": 3562.3333333333335
+        },
+        "C3": {
+          "n_eval": 3,
+          "f2p_count": 0,
+          "p2f_count": 2,
+          "f2p_rate": 0.0,
+          "p2f_rate": 0.6666666666666666,
+          "precision": 0.0,
+          "avg_total_tokens_eval": 3921.0
+        },
+        "C4_c1": {
+          "n_eval": 3,
+          "f2p_count": 1,
+          "p2f_count": 1,
+          "f2p_rate": 0.3333333333333333,
+          "p2f_rate": 0.3333333333333333,
+          "precision": 0.5,
+          "avg_total_tokens_eval": 11094.0
+        },
+        "C4_unit": {
+          "n_eval": 3,
+          "f2p_count": 0,
+          "p2f_count": 1,
+          "f2p_rate": 0.0,
+          "p2f_rate": 0.3333333333333333,
+          "precision": 0.0,
+          "avg_total_tokens_eval": 7057.333333333333
+        },
+        "C4_prop": {
+          "n_eval": 3,
+          "f2p_count": 1,
+          "p2f_count": 0,
+          "f2p_rate": 0.3333333333333333,
+          "p2f_rate": 0.0,
+          "precision": 1.0,
+          "avg_total_tokens_eval": 7166.666666666667
+        }
+      }
+    },
+    {
+      "repo": "pallets/flask",
+      "n_tasks": 1,
+      "conditions": {
+        "C1": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 1,
+          "f2p_rate": 0.0,
+          "p2f_rate": 1.0,
+          "precision": 0.0,
+          "avg_total_tokens_eval": 6485.0
+        },
+        "C2": {
+          "n_eval": 1,
+          "f2p_count": 1,
+          "p2f_count": 0,
+          "f2p_rate": 1.0,
+          "p2f_rate": 0.0,
+          "precision": 1.0,
+          "avg_total_tokens_eval": 4227.0
+        },
+        "C3": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 1,
+          "f2p_rate": 0.0,
+          "p2f_rate": 1.0,
+          "precision": 0.0,
+          "avg_total_tokens_eval": 4333.0
+        },
+        "C4_c1": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 1,
+          "f2p_rate": 0.0,
+          "p2f_rate": 1.0,
+          "precision": 0.0,
+          "avg_total_tokens_eval": 10684.0
+        },
+        "C4_unit": {
+          "n_eval": 1,
+          "f2p_count": 1,
+          "p2f_count": 0,
+          "f2p_rate": 1.0,
+          "p2f_rate": 0.0,
+          "precision": 1.0,
+          "avg_total_tokens_eval": 8418.0
+        },
+        "C4_prop": {
+          "n_eval": 1,
+          "f2p_count": 1,
+          "p2f_count": 0,
+          "f2p_rate": 1.0,
+          "p2f_rate": 0.0,
+          "precision": 1.0,
+          "avg_total_tokens_eval": 8705.0
+        }
+      }
+    },
+    {
+      "repo": "sphinx-doc/sphinx",
+      "n_tasks": 1,
+      "conditions": {
+        "C1": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 0,
+          "f2p_rate": 0.0,
+          "p2f_rate": 0.0,
+          "precision": null,
+          "avg_total_tokens_eval": 1973.0
+        },
+        "C2": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 0,
+          "f2p_rate": 0.0,
+          "p2f_rate": 0.0,
+          "precision": null,
+          "avg_total_tokens_eval": 1949.0
+        },
+        "C3": {
+          "n_eval": 1,
+          "f2p_count": 1,
+          "p2f_count": 0,
+          "f2p_rate": 1.0,
+          "p2f_rate": 0.0,
+          "precision": 1.0,
+          "avg_total_tokens_eval": 2124.0
+        },
+        "C4_c1": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 0,
+          "f2p_rate": 0.0,
+          "p2f_rate": 0.0,
+          "precision": null,
+          "avg_total_tokens_eval": 1973.0
+        },
+        "C4_unit": {
+          "n_eval": 1,
+          "f2p_count": 0,
+          "p2f_count": 0,
+          "f2p_rate": 0.0,
+          "p2f_rate": 0.0,
+          "precision": null,
+          "avg_total_tokens_eval": 1949.0
+        },
+        "C4_prop": {
+          "n_eval": 1,
+          "f2p_count": 1,
+          "p2f_count": 0,
+          "f2p_rate": 1.0,
+          "p2f_rate": 0.0,
+          "precision": 1.0,
+          "avg_total_tokens_eval": 4454.0
+        }
+      }
+    }
+  ],
+  "per_language": [
+    {
+      "language": "python",
+      "n_tasks": 21,
+      "conditions": {
+        "C1": {
+          "n_eval": 20,
+          "f2p_count": 5,
+          "p2f_count": 12,
+          "f2p_rate": 0.25,
+          "p2f_rate": 0.6,
+          "precision": 0.29411764705882354,
+          "avg_total_tokens_eval": 17030.45
+        },
+        "C2": {
+          "n_eval": 20,
+          "f2p_count": 7,
+          "p2f_count": 9,
+          "f2p_rate": 0.35,
+          "p2f_rate": 0.45,
+          "precision": 0.4375,
+          "avg_total_tokens_eval": 5997.9
+        },
+        "C3": {
+          "n_eval": 21,
+          "f2p_count": 5,
+          "p2f_count": 13,
+          "f2p_rate": 0.23809523809523808,
+          "p2f_rate": 0.6190476190476191,
+          "precision": 0.2777777777777778,
+          "avg_total_tokens_eval": 6850.285714285715
+        },
+        "C4_c1": {
+          "n_eval": 20,
+          "f2p_count": 4,
+          "p2f_count": 4,
+          "f2p_rate": 0.2,
+          "p2f_rate": 0.2,
+          "precision": 0.5,
+          "avg_total_tokens_eval": 21368.0
+        },
+        "C4_unit": {
+          "n_eval": 20,
+          "f2p_count": 6,
+          "p2f_count": 2,
+          "f2p_rate": 0.3,
+          "p2f_rate": 0.1,
+          "precision": 0.75,
+          "avg_total_tokens_eval": 10825.1
+        },
+        "C4_prop": {
+          "n_eval": 21,
+          "f2p_count": 8,
+          "p2f_count": 1,
+          "f2p_rate": 0.38095238095238093,
+          "p2f_rate": 0.047619047619047616,
+          "precision": 0.8888888888888888,
+          "avg_total_tokens_eval": 11794.142857142857
+        }
+      }
+    }
+  ],
+  "suite_rescues": {
+    "C1_to_C4_c1": [],
+    "C2_to_C4_unit": [],
+    "C3_to_C4_prop": [
+      {
+        "instance_id": "django__django-12050",
+        "repo": "django/django",
+        "language": "python",
+        "parent_cond": "C3",
+        "filtered_cond": "C4_prop",
+        "parent_buggy_status": "fail",
+        "parent_fixed_status": "fail",
+        "filtered_buggy_status": "fail",
+        "filtered_fixed_status": "pass",
+        "n_failing_tests": 1,
+        "n_confirmed_tests": 1,
+        "kept_tests": [
+          {
+            "test_name": "test_resolve_lookup_value_list_preserves_type",
+            "symbol": "Query.resolve_lookup_value",
+            "spec_quote": "The expected iterable return type should match input iterable type."
+          }
+        ],
+        "dropped_tests": []
+      },
+      {
+        "instance_id": "django__django-13670",
+        "repo": "django/django",
+        "language": "python",
+        "parent_cond": "C3",
+        "filtered_cond": "C4_prop",
+        "parent_buggy_status": "fail",
+        "parent_fixed_status": "fail",
+        "filtered_buggy_status": "fail",
+        "filtered_fixed_status": "pass",
+        "n_failing_tests": 5,
+        "n_confirmed_tests": 3,
+        "kept_tests": [
+          {
+            "test_name": "test_dateformat_y_with_three_digit_year",
+            "symbol": "DateFormat.y",
+            "spec_quote": "dateformat.y() doesn't support years < 1000."
+          },
+          {
+            "test_name": "test_dateformat_y_with_two_digit_year",
+            "symbol": "DateFormat.y",
+            "spec_quote": "dateformat.y() doesn't support years < 1000."
+          },
+          {
+            "test_name": "test_dateformat_y_with_single_digit_year",
+            "symbol": "DateFormat.y",
+            "spec_quote": "dateformat.y() doesn't support years < 1000."
+          }
+        ],
+        "dropped_tests": [
+          {
+            "test_name": "test_dateformat_y_with_year_zero",
+            "symbol": "DateFormat.y",
+            "final_verdict": "TEST_ERROR",
+            "drop_reason": "judge_said_TEST_ERROR"
+          },
+          {
+            "test_name": "test_dateformat_y_matches_datetime_strftime",
+            "symbol": "DateFormat.y",
+            "final_verdict": "TEST_ERROR",
+            "drop_reason": "judge_said_TEST_ERROR"
+          }
+        ]
+      },
+      {
+        "instance_id": "pallets__flask-5014",
+        "repo": "pallets/flask",
+        "language": "python",
+        "parent_cond": "C3",
+        "filtered_cond": "C4_prop",
+        "parent_buggy_status": "fail",
+        "parent_fixed_status": "fail",
+        "filtered_buggy_status": "fail",
+        "filtered_fixed_status": "pass",
+        "n_failing_tests": 2,
+        "n_confirmed_tests": 2,
+        "kept_tests": [
+          {
+            "test_name": "test_blueprint_empty_name_raises_value_error",
+            "symbol": "Blueprint.__init__",
+            "spec_quote": "It would be helpful if a `ValueError` was raised when trying to do that."
+          },
+          {
+            "test_name": "test_blueprint_empty_name_property_raises_value_error",
+            "symbol": "Blueprint.__init__",
+            "spec_quote": "It would be helpful if a `ValueError` was raised when trying to do that."
+          }
+        ],
+        "dropped_tests": []
+      },
+      {
+        "instance_id": "sympy__sympy-18199",
+        "repo": "sympy/sympy",
+        "language": "python",
+        "parent_cond": "C3",
+        "filtered_cond": "C4_prop",
+        "parent_buggy_status": "fail",
+        "parent_fixed_status": "fail",
+        "filtered_buggy_status": "fail",
+        "filtered_fixed_status": "pass",
+        "n_failing_tests": 1,
+        "n_confirmed_tests": 1,
+        "kept_tests": [
+          {
+            "test_name": "test_property_nthroot_mod_multiple_of_p",
+            "symbol": "nthroot_mod",
+            "spec_quote": "When in the equation x**n = a mod p , when a % p == 0. Then x = 0 mod p is also a root of this equation. But right now `nthroot_mod` does not check for this condition."
+          }
+        ],
+        "dropped_tests": []
+      }
+    ]
+  },
+  "c4_c1_vs_c4_prop": {
+    "cond_left": "C4_c1",
+    "cond_right": "C4_prop",
+    "counts": {
+      "both_miss": 8,
+      "both_true_f2p": 2,
+      "c4_c1_fp_only": 1,
+      "c4_c1_only_f2p_c4_prop_miss": 2,
+      "c4_prop_fp_only": 1,
+      "c4_prop_only_f2p_c4_c1_fp": 3,
+      "c4_prop_only_f2p_c4_c1_miss": 3,
+      "error_excluded": 1
+    },
+    "cases": {
+      "both_miss": [
+        {
+          "instance_id": "django__django-11239",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 0,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {}
+        },
+        {
+          "instance_id": "django__django-11885",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 1,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "AMBIGUOUS_SPEC": 1
+          }
+        },
+        {
+          "instance_id": "django__django-13315",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "TEST_ERROR": 2
+          }
+        },
+        {
+          "instance_id": "django__django-13807",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "TEST_ERROR": 2
+          }
+        },
+        {
+          "instance_id": "django__django-15128",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 1,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "AMBIGUOUS_SPEC": 1
+          }
+        },
+        {
+          "instance_id": "django__django-16136",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 1,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "TEST_ERROR": 1
+          }
+        },
+        {
+          "instance_id": "django__django-16263",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "TEST_ERROR": 2
+          }
+        },
+        {
+          "instance_id": "sympy__sympy-21612",
+          "repo": "sympy/sympy",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "TEST_ERROR": 1
+          },
+          "C4_prop_verdicts": {
+            "TEST_ERROR": 2
+          }
+        }
+      ],
+      "error_excluded": [
+        {
+          "instance_id": "django__django-11400",
+          "C4_c1_status": "error",
+          "C4_prop_status": "ok",
+          "C4_c1_error": "No completed live C1 record found for django__django-11400.",
+          "C4_prop_error": ""
+        }
+      ],
+      "both_true_f2p": [
+        {
+          "instance_id": "django__django-12050",
+          "repo": "django/django",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 1,
+          "C4_prop_n_confirmed": 1,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 1
+          }
+        },
+        {
+          "instance_id": "django__django-13670",
+          "repo": "django/django",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 5,
+          "C4_prop_n_confirmed": 3,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 3,
+            "TEST_ERROR": 2
+          }
+        }
+      ],
+      "c4_prop_fp_only": [
+        {
+          "instance_id": "django__django-13128",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 3,
+          "C4_prop_n_confirmed": 2,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "fail",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 2,
+            "AMBIGUOUS_SPEC": 1
+          }
+        }
+      ],
+      "c4_c1_fp_only": [
+        {
+          "instance_id": "django__django-13741",
+          "repo": "django/django",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "fail",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {
+            "AMBIGUOUS_SPEC": 2
+          }
+        }
+      ],
+      "c4_prop_only_f2p_c4_c1_fp": [
+        {
+          "instance_id": "django__django-14155",
+          "repo": "django/django",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 2,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "fail",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 2
+          }
+        },
+        {
+          "instance_id": "pallets__flask-5014",
+          "repo": "pallets/flask",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 2,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "fail",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 2
+          }
+        },
+        {
+          "instance_id": "sympy__sympy-18199",
+          "repo": "sympy/sympy",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 1,
+          "C4_prop_n_confirmed": 1,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "fail",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 1
+          }
+        }
+      ],
+      "c4_prop_only_f2p_c4_c1_miss": [
+        {
+          "instance_id": "django__django-14238",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 2,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 2
+          }
+        },
+        {
+          "instance_id": "django__django-14787",
+          "repo": "django/django",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 2,
+          "C4_prop_n_confirmed": 2,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 2
+          }
+        },
+        {
+          "instance_id": "sphinx-doc__sphinx-11445",
+          "repo": "sphinx-doc/sphinx",
+          "C4_c1_n_failing": 0,
+          "C4_c1_n_confirmed": 0,
+          "C4_prop_n_failing": 1,
+          "C4_prop_n_confirmed": 1,
+          "C4_c1_buggy": "pass",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "fail",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {},
+          "C4_prop_verdicts": {
+            "CONFIRMED_BUG": 1
+          }
+        }
+      ],
+      "c4_c1_only_f2p_c4_prop_miss": [
+        {
+          "instance_id": "django__django-15268",
+          "repo": "django/django",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 0,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {}
+        },
+        {
+          "instance_id": "sympy__sympy-20916",
+          "repo": "sympy/sympy",
+          "C4_c1_n_failing": 1,
+          "C4_c1_n_confirmed": 1,
+          "C4_prop_n_failing": 0,
+          "C4_prop_n_confirmed": 0,
+          "C4_c1_buggy": "fail",
+          "C4_c1_fixed": "pass",
+          "C4_prop_buggy": "pass",
+          "C4_prop_fixed": "pass",
+          "C4_c1_verdicts": {
+            "CONFIRMED_BUG": 1
+          },
+          "C4_prop_verdicts": {}
+        }
+      ]
+    }
+  },
+  "judge_verdict_breakdown": {
+    "C4_c1": {
+      "total_judged_tests": 9,
+      "quote_verified_count": 8,
+      "quote_verified_rate": 0.8888888888888888,
+      "raw_verdicts": {
+        "CONFIRMED_BUG": 8,
+        "TEST_ERROR": 1
+      },
+      "final_verdicts": {
+        "CONFIRMED_BUG": 8,
+        "TEST_ERROR": 1
+      },
+      "drop_reasons": {
+        "judge_said_TEST_ERROR": 1
+      }
+    },
+    "C4_unit": {
+      "total_judged_tests": 21,
+      "quote_verified_count": 10,
+      "quote_verified_rate": 0.47619047619047616,
+      "raw_verdicts": {
+        "TEST_ERROR": 8,
+        "CONFIRMED_BUG": 10,
+        "AMBIGUOUS_SPEC": 3
+      },
+      "final_verdicts": {
+        "TEST_ERROR": 8,
+        "CONFIRMED_BUG": 10,
+        "AMBIGUOUS_SPEC": 3
+      },
+      "drop_reasons": {
+        "judge_said_TEST_ERROR": 8,
+        "judge_said_AMBIGUOUS_SPEC": 3
+      }
+    },
+    "C4_prop": {
+      "total_judged_tests": 34,
+      "quote_verified_count": 16,
+      "quote_verified_rate": 0.47058823529411764,
+      "raw_verdicts": {
+        "AMBIGUOUS_SPEC": 7,
+        "CONFIRMED_BUG": 16,
+        "TEST_ERROR": 11
+      },
+      "final_verdicts": {
+        "AMBIGUOUS_SPEC": 7,
+        "CONFIRMED_BUG": 16,
+        "TEST_ERROR": 11
+      },
+      "drop_reasons": {
+        "judge_said_AMBIGUOUS_SPEC": 7,
+        "judge_said_TEST_ERROR": 11
+      }
+    }
+  },
+  "audit": {
+    "seed": 42,
+    "total_judged_available": 64,
+    "n_sampled": 64,
+    "sample_csv": "audit_sample.csv",
+    "key_csv": "audit_key.csv",
+    "blind_columns": [
+      "audit_id",
+      "instance_id",
+      "repo",
+      "language",
+      "symbol",
+      "test_name",
+      "test_code_snippet",
+      "buggy_failure_excerpt",
+      "human_verdict",
+      "human_notes"
+    ],
+    "verdict_counts_in_sample": {
+      "CONFIRMED_BUG": 34,
+      "AMBIGUOUS_SPEC": 10,
+      "TEST_ERROR": 20
+    }
+  }
+}

@@ -1,0 +1,1213 @@
+audit_id,instance_id,repo,language,symbol,test_name,test_code_snippet,buggy_failure_excerpt,human_verdict,human_notes
+A001,django__django-13741,django/django,python,ReadOnlyPasswordHashField.has_changed,test_user_change_form_password_field_is_disabled,"def test_user_change_form_password_field_is_disabled():
+    """"""
+    Verify that the password field on UserChangeForm is an instance of
+    ReadOnlyPasswordHashField and is disabled by default.
+    """"""
+    form = UserChangeForm()
+    password_field = form.fields['password']
+    assert isinstance(password_field, ReadOnlyPasswordHashField)
+    assert password_field.disabled is True","______________ test_user_change_form_password_field_is_disabled _______________
+..\..\blindspec_py_ndza3ely\generated.py:33: in test_user_change_form_password_field_is_disabled
+    assert password_field.disabled is True
+E   assert False is True
+E    +  where False = <django.contrib.auth.forms.ReadOnlyPasswordHashField object at 0x000001D40D34DCA0>.disabled",,
+A002,django__django-13741,django/django,python,ReadOnlyPasswordHashField.has_changed,test_user_change_form_password_field_is_readonly,"def test_user_change_form_password_field_is_readonly():
+    """"""
+    Unit test confirming that the password field on UserChangeForm is an instance
+    of ReadOnlyPasswordHashField and is disabled.
+    """"""
+    form = UserChangeForm()
+    password_field = form.fields.get('password')
+    assert isinstance(password_field, ReadOnlyPasswordHashField)
+    assert password_field.disabled is True","______________ test_user_change_form_password_field_is_readonly _______________
+..\..\blindspec_py_zdcvgcw_\generated.py:41: in test_user_change_form_password_field_is_readonly
+    assert password_field.disabled is True
+E   assert False is True
+E    +  where False = <django.contrib.auth.forms.ReadOnlyPasswordHashField object at 0x0000020CC1B6A810>.disabled",,
+A003,django__django-12050,django/django,python,Query.resolve_lookup_value,test_resolve_lookup_value_list_preserves_type,"def test_resolve_lookup_value_list_preserves_type(query_instance):
+    """"""
+    Unit test: Verifying that resolve_lookup_value keeps list inputs as lists
+    and does not coerce them to tuples.
+    """"""
+    input_list = [1, 2, 3]
+    resolved = query_instance.resolve_lookup_value(input_list, can_reuse=None, allow_joins=True, simple_col=False)
+    
+    # The output type should match the input iterable type (list -> list)
+    assert isinstance(resolved, list)
+    assert resolved == input_list","________________ test_resolve_lookup_value_list_preserves_type ________________
+..\..\blindspec_py_mlcizbhk\generated.py:26: in test_resolve_lookup_value_list_preserves_type
+    assert isinstance(resolved, list)
+E   assert False
+E    +  where False = isinstance((1, 2, 3), list)",,
+A004,django__django-13741,django/django,python,ReadOnlyPasswordHashField.has_changed,test_read_only_password_hash_field_is_disabled_by_default,"def test_read_only_password_hash_field_is_disabled_by_default():
+    """"""
+    Verify that ReadOnlyPasswordHashField has `disabled=True` by default,
+    making it non-editable and causing it to ignore submitted data in favor
+    of initial data.
+    """"""
+    field = ReadOnlyPasswordHashField()
+    assert field.disabled is True","__________ test_read_only_password_hash_field_is_disabled_by_default __________
+..\..\blindspec_py_ndza3ely\generated.py:13: in test_read_only_password_hash_field_is_disabled_by_default
+    assert field.disabled is True
+E   assert False is True
+E    +  where False = <django.contrib.auth.forms.ReadOnlyPasswordHashField object at 0x000001D40D373C50>.disabled",,
+A005,django__django-16263,django/django,python,WhereNode._contains_aggregate,test_count_strips_unused_annotations,"def test_count_strips_unused_annotations():
+    """"""
+    Calling count() on a queryset with an unused annotation (e.g. Count('chapters'))
+    should strip out the unused annotation from the query, producing the same
+    SQL structure / behavior as a plain count() without annotations.
+    """"""
+    # Create querysets
+    qs_annotated = Book.objects.annotate(chapters_count=Count(""chapters""))
+    qs_plain = Book.objects.all()
+
+    # The generated SQL for count() on both querysets should not contain the
+    # subquery or join for the unused Count('chapters') aggregate.
+    sql_annotated = str(qs_annotated.query.clone())  # Or check query compilation directly if available
+    
+    # Verify that calling .count() on the annotated queryset succeeds and runs cleanly.
+    # Since no filters or ordering","____________________ test_count_strips_unused_annotations _____________________
+..\..\blindspec_py_yhls88zs\generated.py:42: in test_count_strips_unused_annotations
+    qs_annotated = Book.objects.annotate(chapters_count=Count(""chapters""))
+django\db\models\manager.py:87: in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+django\db\models\query.py:1606: in annotate
+    return self._annotate(args, kwargs, select=True)
+django\db\models\query.py:1654: in _annotate
+    clone.query.add_annotation(
+django\db\models\sql\query.py:1104: in add_annotation
+    annotation = an",,
+A006,django__django-14238,django/django,python,AutoFieldMeta.__subclasscheck__,test_subclass_check_for_big_auto_field_subclass,"def test_subclass_check_for_big_auto_field_subclass():
+    """"""
+    Subclasses of BigAutoField should be recognized as subclasses of AutoField
+    via __subclasscheck__ on AutoFieldMeta (used for DEFAULT_AUTO_FIELD validation).
+    """"""
+    class MyBigAutoField(BigAutoField):
+        pass
+
+    assert issubclass(MyBigAutoField, AutoField)","_______________ test_subclass_check_for_big_auto_field_subclass _______________
+..\..\blindspec_py__wmrbk6v\generated.py:14: in test_subclass_check_for_big_auto_field_subclass
+    assert issubclass(MyBigAutoField, AutoField)
+E   AssertionError: assert False
+E    +  where False = issubclass(<class 'generated.test_subclass_check_for_big_auto_field_subclass.<locals>.MyBigAutoField'>, AutoField)",,
+A007,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_with_year_zero,"def test_dateformat_y_with_year_zero():
+    """"""Test year zero produces '00'.""""""
+    d = datetime.datetime(1, 1, 1, 0, 0, 0).replace(year=0)
+    assert dateformat.format(d, ""y"") == ""00""","______________________ test_dateformat_y_with_year_zero _______________________
+..\..\blindspec_py_vgbewl0o\generated.py:35: in test_dateformat_y_with_year_zero
+    d = datetime.datetime(1, 1, 1, 0, 0, 0).replace(year=0)
+E   ValueError: year 0 is out of range",,
+A008,sympy__sympy-20916,sympy/sympy,python,split_super_sub,test_split_super_sub_greek_letters_with_digits,"def test_split_super_sub_greek_letters_with_digits():
+    """"""
+    Verify that split_super_sub correctly handles Greek letters followed by digits 
+    (subscripts), such as omega0 ('ω0'), so that they are split into the name 
+    and subscript list correctly (e.g. ('ω', [], ['0']) instead of failing to recognize 
+    the subscript).
+    """"""
+    # Standard Latin letter with digits
+    assert split_super_sub('t0') == ('t', [], ['0'])
+    
+    # Greek letter with digits (e.g., omega0)
+    # Based on the issue description, 'ω0' should split into name 'ω' and subscript ['0'].
+    assert split_super_sub('omega0') == ('omega', [], ['0'])
+    assert split_super_sub('ω0') == ('ω', [], ['0'])
+    
+    # Other variations
+    assert split_super_sub('alpha12') == ('alpha', [], ['12'])
+    assert split_s","_______________ test_split_super_sub_greek_letters_with_digits ________________
+..\..\blindspec_py_msnr7eb1\generated.py:17: in test_split_super_sub_greek_letters_with_digits
+    assert split_super_sub('ω0') == ('ω', [], ['0'])
+E   AssertionError: assert ('ω0', [], []) == ('ω', [], ['0'])
+E     At index 0 diff: 'ω0' != 'ω'
+E     Use -v to get more diff",,
+A009,django__django-16263,django/django,python,WhereNode._contains_aggregate,test_count_retains_referenced_annotations_in_filter,"def test_count_retains_referenced_annotations_in_filter():
+    """"""
+    If an annotation is referenced in a filter operation, calling count() should
+    retain that annotation in the query.
+    """"""
+    qs = Book.objects.annotate(chapters_count=Count(""chapters"")).filter(chapters_count__gt=2)
+    
+    # Since chapters_count is used in the filter, it should be kept in the query.
+    # We verify that count() executes successfully without raising errors due to missing annotations.
+    assert qs.count() == 0","_____________ test_count_retains_referenced_annotations_in_filter _____________
+..\..\blindspec_py_yhls88zs\generated.py:60: in test_count_retains_referenced_annotations_in_filter
+    qs = Book.objects.annotate(chapters_count=Count(""chapters"")).filter(chapters_count__gt=2)
+django\db\models\manager.py:87: in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+django\db\models\query.py:1606: in annotate
+    return self._annotate(args, kwargs, select=True)
+django\db\models\query.py:1654: in _annotate
+    clone.query.add_annotation(
+django\db\models\sql\query.py:1104: in ",,
+A010,django__django-13128,django/django,python,CombinedExpression.resolve_expression,test_mixed_types_error_unsupported,"def test_mixed_types_error_unsupported():
+    """"""
+    Ensure that truly unsupported mixed-type expressions still raise a FieldError
+    when output fields cannot be automatically reconciled.
+    """"""
+    from django.db.models import IntegerField, CharField
+    expr = Value(1, output_field=IntegerField()) + Value('abc', output_field=CharField())
+    
+    # Resolving an invalid expression combination should raise FieldError or similar
+    with pytest.raises((FieldError, TypeError)):
+        expr.resolve_expression()","_____________________ test_mixed_types_error_unsupported ______________________
+..\..\blindspec_py_e4q0pcy1\generated.py:40: in test_mixed_types_error_unsupported
+    with pytest.raises((FieldError, TypeError)):
+E   Failed: DID NOT RAISE (<class 'django.core.exceptions.FieldError'>, <class 'TypeError'>)",,
+A011,django__django-15128,django/django,python,Query.change_aliases,TestQueryAliasCollision.test_property_change_aliases_robustness,"def test_property_change_aliases_robustness(self, raw_mappings):
+        """"""
+        Property-based test generating arbitrary old-alias -> new-alias mappings,
+        specifically targeting intersecting keys and values, verifying that
+        change_aliases handles them safely.
+        """"""
+        query = Query(MockModel())
+        change_map = {k: v for k, v in raw_mappings if k != v}
+        if not change_map:
+            change_map = {'T4': 'T5'}
+
+        query.alias_map = {alias: None for alias in set(list(change_map.keys()) + list(change_map.values()))}
+
+        try:
+            query.change_aliases(change_map)
+        except AssertionError:
+            pytest.fail(f""AssertionError raised during change_aliases with change_map: {change_map}"")","_______ TestQueryAliasCollision.test_property_change_aliases_robustness _______
+  + Exception Group Traceback (most recent call last):
+  |   File ""C:\Users\raksh\Documents\Projects\blindspec\bench\.repo_cache\envs\django__django\Lib\site-packages\_pytest\runner.py"", line 341, in from_call
+  |     result: Optional[TResult] = func()
+  |                                 ^^^^^^
+  |   File ""C:\Users\raksh\Documents\Projects\blindspec\bench\.repo_cache\envs\django__django\Lib\site-packages\_pytest\runner.py"", line 262, in <lambda>
+  |     lambda: ihook(item=item, **kwds), when=when, reraise=reraise
+ ",,
+A012,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_with_single_digit_year,"def test_dateformat_y_with_single_digit_year():
+    """"""Test single-digit years (< 10) produce 2 digits with leading zeros.""""""
+    d = datetime.datetime(5, 5, 15, 12, 0, 0)
+    assert dateformat.format(d, ""y"") == ""05""","__________________ test_dateformat_y_with_single_digit_year ___________________
+..\..\blindspec_py_vgbewl0o\generated.py:30: in test_dateformat_y_with_single_digit_year
+    assert dateformat.format(d, ""y"") == ""05""
+E   AssertionError: assert '' == '05'
+E     - 05",,
+A013,django__django-15268,django/django,python,ModelOperation.reduce,test_alter_unique_together_different_models_no_reduction,"def test_alter_unique_together_different_models_no_reduction():
+    """"""
+    AlterUniqueTogether operations on different models should not reduce.
+    """"""
+    op1 = AlterUniqueTogether(
+        name='mymodel1',
+        unique_together=set(),
+    )
+    op2 = AlterUniqueTogether(
+        name='mymodel2',
+        unique_together={('col',)},
+    )
+    
+    reduced = op1.reduce(op2, 'app_label')
+    assert reduced is False","__________ test_alter_unique_together_different_models_no_reduction ___________
+..\..\blindspec_py_q6kzcfxi\generated.py:58: in test_alter_unique_together_different_models_no_reduction
+    assert reduced is False
+E   assert True is False",,
+A014,django__django-14155,django/django,python,ResolverMatch.__repr__,test_resolver_match_repr_functools_partial,"def test_resolver_match_repr_functools_partial():
+    """"""
+    Test that passing a functools.partial object as the view correctly unwraps or formats
+    the underlying function and its partial arguments/keywords according to the spec requirement.
+    """"""
+    partial_view = functools.partial(sample_view, 10, b=20)
+    match = ResolverMatch(partial_view, args=(30,), kwargs={'b': 40}, url_name='partial_sample')
+    repr_str = repr(match)
+
+    # The representation should reveal the underlying function name or its details
+    assert 'sample_view' in repr_str
+    # It should reflect partial arguments/keywords or successfully format without crashing
+    assert isinstance(repr_str, str)","_________________ test_resolver_match_repr_functools_partial __________________
+..\..\blindspec_py_wyfbsk2c\generated.py:34: in test_resolver_match_repr_functools_partial
+    assert 'sample_view' in repr_str
+E   assert 'sample_view' in ""ResolverMatch(func=functools.partial, args=(30,), kwargs={'b': 40}, url_name=partial_sample, app_names=[], namespaces=[], route=None)""",,
+A015,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_with_three_digit_year,"def test_dateformat_y_with_three_digit_year():
+    """"""Test 3-digit years (< 1000) produce 2 digits with leading zeros.""""""
+    d = datetime.datetime(987, 5, 15, 12, 0, 0)
+    assert dateformat.format(d, ""y"") == ""87""","___________________ test_dateformat_y_with_three_digit_year ___________________
+..\..\blindspec_py_vgbewl0o\generated.py:18: in test_dateformat_y_with_three_digit_year
+    assert dateformat.format(d, ""y"") == ""87""
+E   AssertionError: assert '7' == '87'
+E     - 87
+E     + 7",,
+A016,django__django-13741,django/django,python,ReadOnlyPasswordHashField.__init__,<suite>,"import pytest
+from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
+from django.contrib.auth.models import User
+
+
+@pytest.mark.django_db
+class TestReadOnlyPasswordHashFieldAndUserChangeForm:
+    def test_read_only_password_hash_field_disabled_by_default(self):
+        field = ReadOnlyPasswordHashField()
+        assert field.disabled is True
+
+    def test_read_only_password_hash_field_respects_disabled_kwarg(self):
+        field_enabled = ReadOnlyPasswordHashField(disabled=False)
+        assert field_enabled.disabled is False
+
+    def test_user_change_form_clean_password_removed(self):
+        # UserChangeForm should no longer define an explicit clean_password method,
+        # relying instead on the disabled ReadOnlyPasswordHashField.
+        assert not hasattr(Us","F.FFF                                                                    [100%]
+================================== FAILURES ===================================
+_ TestReadOnlyPasswordHashFieldAndUserChangeForm.test_read_only_password_hash_field_disabled_by_default _
+..\..\blindspec_py_v5wb1shf\generated.py:10: in test_read_only_password_hash_field_disabled_by_default
+    assert field.disabled is True
+E   assert False is True
+E    +  where False = <django.contrib.auth.forms.ReadOnlyPasswordHashField object at 0x000001E3DD199010>.disabled
+_ TestReadOnlyPasswordHashFieldAndUserChangeForm.test_user",,
+A017,django__django-14238,django/django,python,AutoFieldMeta.__subclasscheck__,test_property_autofield_subclasses,"def test_property_autofield_subclasses(subclass_cls):
+    """"""
+    Property-based test: Any subclass (or sub-subclass) of AutoField, BigAutoField,
+    or SmallAutoField must be recognized as a subclass of AutoField by AutoFieldMeta.
+    """"""
+    assert issubclass(subclass_cls, AutoField)","_____________________ test_property_autofield_subclasses ______________________
+..\..\blindspec_py_69bor0ia\generated.py:47: in test_property_autofield_subclasses
+    st.sampled_from([
+..\..\blindspec_py_69bor0ia\generated.py:61: in test_property_autofield_subclasses
+    assert issubclass(subclass_cls, AutoField)
+E   AssertionError: assert False
+E    +  where False = issubclass(<class 'generated.CustomBigAutoField'>, AutoField)
+E   Failing test case: test_property_autofield_subclasses(
+E       subclass_cls=generated.CustomBigAutoField,
+E   )",,
+A018,django__django-15268,django/django,python,ModelOperation.reduce,test_alter_foo_together_reduction,"def test_alter_foo_together_reduction():
+    """"""
+    Multiple AlterUniqueTogether / AlterIndexTogether operations on the same model
+    should be optimizable/reducible into the final state operations.
+    """"""
+    optimizer = MigrationOptimizer()
+    operations = [
+        migrations.AlterUniqueTogether(
+            name='mymodel',
+            unique_together=set(),
+        ),
+        migrations.AlterIndexTogether(
+            name='mymodel',
+            index_together=set(),
+        ),
+        migrations.AlterUniqueTogether(
+            name='mymodel',
+            unique_together={(""col"",)},
+        ),
+        migrations.AlterIndexTogether(
+            name='mymodel',
+            index_together={(""col"",)},
+        ),
+    ]
+    
+    optimized = optimizer.optimize(operations, app_label='test","______________________ test_alter_foo_together_reduction ______________________
+..\..\blindspec_py_9b375rrp\generated.py:43: in test_alter_foo_together_reduction
+    assert len(optimized) == len(expected)
+E   AssertionError: assert 4 == 2
+E    +  where 4 = len([<AlterUniqueTogether  name='mymodel', unique_together=set()>, <AlterIndexTogether  name='mymodel', index_together=set...Together  name='mymodel', unique_together={('col',)}>, <AlterIndexTogether  name='mymodel', index_together={('col',)}>])
+E    +  and   2 = len([<AlterUniqueTogether  name='mymodel', unique_together={('col',)}>, <AlterI",,
+A019,django__django-14155,django/django,python,ResolverMatch.__repr__,test_resolver_match_repr_with_partial,"def test_resolver_match_repr_with_partial():
+    """"""
+    ResolverMatch.__repr__() should handle functools.partial() nicely by
+    unwrapping the partial function and including its args/kwargs or revealing
+    the underlying function correctly.
+    """"""
+    partial_view = functools.partial(sample_view, 1, foo='bar')
+    match = ResolverMatch(partial_view, args=(2,), kwargs={'baz': 'qux'}, url_name='test-view')
+
+    # The representation should reference the underlying function rather than functools.partial,
+    # or handle the partial function appropriately as specified.
+    repr_str = repr(match)
+    
+    assert 'functools.partial' not in repr_str
+    assert 'sample_view' in repr_str
+    assert 'args=(2,)' in repr_str
+    assert 'baz' in repr_str","____________________ test_resolver_match_repr_with_partial ____________________
+..\..\blindspec_py_dw2tujgo\generated.py:24: in test_resolver_match_repr_with_partial
+    assert 'functools.partial' not in repr_str
+E   AssertionError: assert 'functools.partial' not in 'ResolverMat... route=None)'
+E     'functools.partial' is contained here:
+E       ResolverMatch(func=functools.partial, args=(2,), kwargs={'baz': 'qux'}, url_name=test-view, app_names=[], namespaces=[], route=None)
+E     ?                    +++++++++++++++++",,
+A020,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_matches_datetime_strftime,"def test_dateformat_y_matches_datetime_strftime(date_val):
+    """"""
+    Property test: django's dateformat.format(..., 'y') should match
+    Python's standard datetime.strftime('%y') for all valid years,
+    ensuring years < 1000 properly include leading zeros.
+    """"""
+    dt = datetime.datetime.combine(date_val, datetime.time(0, 0, 0))
+    django_result = dateformat.format(dt, ""y"")
+    python_result = dt.strftime(""%y"")
+    
+    assert django_result == python_result
+    assert len(django_result) == 2","_________________ test_dateformat_y_matches_datetime_strftime _________________
+..\..\blindspec_py_vgbewl0o\generated.py:42: in test_dateformat_y_matches_datetime_strftime
+    def test_dateformat_y_matches_datetime_strftime(date_val):
+..\..\blindspec_py_vgbewl0o\generated.py:50: in test_dateformat_y_matches_datetime_strftime
+    python_result = dt.strftime(""%y"")
+E   ValueError: format %y requires year >= 1900 on Windows
+E   Failing test case: test_dateformat_y_matches_datetime_strftime(
+E       date_val=datetime.date(1899, 1, 1),
+E   )",,
+A021,django__django-13315,django/django,python,apply_limit_choices_to_to_formfield,<suite>,"import pytest
+from django.db import models
+from django.db.models import Q
+from django.forms.models import fields_for_model, modelform_factory
+
+
+class Author(models.Model):
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        app_label = 'forms_tests'
+
+
+class Book(models.Model):
+    title = models.CharField(max_length=100)
+    author = models.ForeignKey(Author, on_delete=models.CASCADE)
+
+    class Meta:
+        app_label = 'forms_tests'
+
+
+class Store(models.Model):
+    # ForeignKey with limit_choices_to involving a join (via Q object)
+    featured_book = models.ForeignKey(
+        Book,
+        on_delete=models.CASCADE,
+        limit_choices_to=Q(author__name='Test Author')
+    )
+
+    class Meta:
+        app_label = 'forms_tests'
+
+
+@pytest.mark.django_db
+class TestLimitChoic","FF                                                                       [100%]
+================================== FAILURES ===================================
+_ TestLimitChoicesToDuplicateOptions.test_fields_for_model_limit_choices_to_no_duplicates _
+django\db\backends\utils.py:84: in _execute
+    return self.cursor.execute(sql, params)
+django\db\backends\sqlite3\base.py:416: in execute
+    return Database.Cursor.execute(self, query, params)
+E   sqlite3.OperationalError: no such table: forms_tests_book
+
+The above exception was the direct cause of the following exception:
+..\..\blindspec_py_gr",,
+A022,pallets__flask-5014,pallets/flask,python,Blueprint.__init__,test_blueprint_empty_name_raises_value_error,"def test_blueprint_empty_name_raises_value_error():
+    """"""Trying to create a Blueprint with an empty name should raise a ValueError.""""""
+    with pytest.raises(ValueError, match=""Blueprint name may not be empty""):
+        Blueprint("""", __name__)","________________ test_blueprint_empty_name_raises_value_error _________________
+..\..\blindspec_py_vbxwf6r5\generated.py:7: in test_blueprint_empty_name_raises_value_error
+    with pytest.raises(ValueError, match=""Blueprint name may not be empty""):
+E   Failed: DID NOT RAISE <class 'ValueError'>",,
+A023,django__django-15128,django/django,python,Query.combine,test_query_combine_alias_collision,"def test_query_combine_alias_collision():
+    """"""
+    Test that combining QuerySets via OR (|) does not raise an AssertionError
+    due to alias intersection in change_map (e.g., when keys and values intersect
+    during Query.change_aliases / Query.combine).
+    """"""
+    qux = Qux.objects.create()
+    qs1 = qux.foos.all()
+    qs2 = Foo.objects.filter(
+        Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
+    )
+
+    # Combining qs1 | qs2 works or qs2 | qs1 should both succeed without AssertionError.
+    # Specifically, qs1 | qs2 caused the AssertionError in the reported bug.
+    combined_1 = qs1 | qs2
+    assert combined_1.exists() is False  # Just evaluating/ensuring no exception is raised
+
+    combined_2 = qs2 | qs1
+    assert combined_2.exists() is False","_____________________ test_query_combine_alias_collision ______________________
+django\db\backends\utils.py:85: in _execute
+    return self.cursor.execute(sql, params)
+django\db\backends\sqlite3\base.py:420: in execute
+    return Database.Cursor.execute(self, query, params)
+E   sqlite3.OperationalError: no such table: app_qux
+
+The above exception was the direct cause of the following exception:
+..\..\blindspec_py_48z0d9jc\generated.py:42: in test_query_combine_alias_collision
+    qux = Qux.objects.create()
+django\db\models\manager.py:85: in manager_method
+    return getattr(self.get_queryset()",,
+A024,django__django-16263,django/django,python,WhereNode._contains_aggregate,TestUnusedAnnotationsStripping.test_unused_annotation_stripped_in_count,"def test_unused_annotation_stripped_in_count(self):
+        """"""
+        Book.objects.annotate(Count('chapters')).count() should not include the
+        chapters count annotation in the final count query SQL/execution if it is
+        unused.
+        """"""
+        qs = Book.objects.annotate(chapters_count=Count('chapters'))
+        count_query = qs.query.clone()
+        # Ensure that when count() is computed, the unused annotation is pruned
+        count_sql = count_query.get_count(using='default')
+        # The count() query should not have annotations in its annotation_select if unused
+        sql, _ = count_query.get_compiler('default').as_sql()
+        assert 'chapters' not in sql.lower() or 'count' not in sql.lower()","___ TestUnusedAnnotationsStripping.test_unused_annotation_stripped_in_count ___
+..\..\blindspec_py_iw4yjhfs\generated.py:40: in test_unused_annotation_stripped_in_count
+    qs = Book.objects.annotate(chapters_count=Count('chapters'))
+django\db\models\manager.py:87: in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+django\db\models\query.py:1606: in annotate
+    return self._annotate(args, kwargs, select=True)
+django\db\models\query.py:1654: in _annotate
+    clone.query.add_annotation(
+django\db\models\sql\query.py:1104: in add_annotation
+    annotation = annotati",,
+A025,django__django-11400,django/django,python,ForeignObjectRel.get_choices,test_related_field_list_filter_fallback_ordering_unit,"def test_related_field_list_filter_fallback_ordering_unit():
+    """"""
+    Unit test verifying that RelatedFieldListFilter falls back to model Meta ordering 
+    when model_admin.ordering is not specified.
+    """"""
+    mock_model = MockModel(ordering=('name',))
+    mock_field = MockField(related_model=mock_model)
+    mock_field.remote_field = MockForeignObjectRel(related_model=mock_model, ordering=('name',))
+
+    model_admin = MagicMock()
+    model_admin.ordering = None
+
+    ordering = getattr(model_admin, 'ordering', None)
+    if not ordering:
+        ordering = getattr(mock_field.remote_field.related_model._meta, 'ordering', ())
+
+    choices = mock_field.get_choices(include_blank=False, ordering=ordering)
+    assert choices == ['name']","____________ test_related_field_list_filter_fallback_ordering_unit ____________
+..\..\blindspec_py_5kf96nzc\generated.py:115: in test_related_field_list_filter_fallback_ordering_unit
+    assert choices == ['name']
+E   AssertionError: assert [] == ['name']
+E     Right contains one more item: 'name'
+E     Use -v to get more diff",,
+A026,django__django-14155,django/django,python,ResolverMatch.__repr__,test_resolver_match_repr_with_partial,"def test_resolver_match_repr_with_partial():
+    """"""
+    Test that ResolverMatch.__repr__() correctly handles functools.partial()
+    objects by unwrapping them or presenting the underlying function and its arguments nicely.
+    """"""
+    partial_view = functools.partial(sample_view, 1, arg='test')
+    
+    match = ResolverMatch(
+        func=partial_view,
+        args=(2,),
+        kwargs={'kwarg': 3},
+        url_name='test-url',
+        app_names=['app'],
+        namespaces=['ns'],
+        route='test-route'
+    )
+    
+    repr_str = repr(match)
+    
+    # Verify that the representation references the underlying function name or module
+    # and does not simply display raw unhelpful functools.partial representations
+    assert 'sample_view' in repr_str
+    # It should reflect that it is a","____________________ test_resolver_match_repr_with_partial ____________________
+..\..\blindspec_py_hnnpte0f\generated.py:31: in test_resolver_match_repr_with_partial
+    assert 'sample_view' in repr_str
+E   assert 'sample_view' in ""ResolverMatch(func=functools.partial, args=(2,), kwargs={'kwarg': 3}, url_name=test-url, app_names=['app'], namespaces=['ns'], route=test-route)""",,
+A027,django__django-13741,django/django,python,ReadOnlyPasswordHashField.has_changed,test_readonly_password_hash_field_is_disabled_by_default,"def test_readonly_password_hash_field_is_disabled_by_default():
+    """"""
+    Unit test to verify that ReadOnlyPasswordHashField sets disabled=True by default,
+    matching the feature requirement.
+    """"""
+    field = ReadOnlyPasswordHashField()
+    assert field.disabled is True","__________ test_readonly_password_hash_field_is_disabled_by_default ___________
+..\..\blindspec_py_zdcvgcw_\generated.py:12: in test_readonly_password_hash_field_is_disabled_by_default
+    assert field.disabled is True
+E   assert False is True
+E    +  where False = <django.contrib.auth.forms.ReadOnlyPasswordHashField object at 0x0000020CC1B68320>.disabled",,
+A028,sympy__sympy-18199,sympy/sympy,python,nthroot_mod,test_nthroot_mod_zero_root,"def test_nthroot_mod_zero_root():
+    # When a % p == 0, x = 0 is a root of x**n = a (mod p)
+    assert nthroot_mod(17 * 17, 5, 17, all_roots=True) == [0]
+    assert nthroot_mod(17 * 17, 5, 17, all_roots=False) == 0
+
+    # Another test case where a % p == 0
+    # e.g., x**3 = 0 mod 7 -> 0
+    assert nthroot_mod(14, 3, 7, all_roots=True) == [0]
+    assert nthroot_mod(14, 3, 7, all_roots=False) == 0","_________________________ test_nthroot_mod_zero_root __________________________
+..\..\blindspec_py_1ijglmxr\generated.py:11: in test_nthroot_mod_zero_root
+    assert nthroot_mod(14, 3, 7, all_roots=True) == [0]
+sympy\ntheory\residue_ntheory.py:780: in nthroot_mod
+    return _nthroot_mod1(a, n, p, all_roots)
+sympy\ntheory\residue_ntheory.py:728: in _nthroot_mod1
+    t = discrete_log(p, s1, h)
+sympy\ntheory\residue_ntheory.py:1296: in discrete_log
+    return _discrete_log_trial_mul(n, a, b, order)
+sympy\ntheory\residue_ntheory.py:1056: in _discrete_log_trial_mul
+    raise ValueError(""Log does no",,
+A029,django__django-11885,django/django,python,Collector.collect,test_collector_initialization,"def test_collector_initialization():
+    """"""Test that Collector can be initialized with a database alias.""""""
+    collector = Collector(using='default')
+    assert collector.using == 'default'
+    assert isinstance(collector.data, set)","________________________ test_collector_initialization ________________________
+..\..\blindspec_py_2fl1sivm\generated.py:40: in test_collector_initialization
+    assert isinstance(collector.data, set)
+E   assert False
+E    +  where False = isinstance({}, set)
+E    +    where {} = <django.db.models.deletion.Collector object at 0x000002173C5590D0>.data",,
+A030,sympy__sympy-18199,sympy/sympy,python,nthroot_mod,test_property_nthroot_mod_multiple_of_p,"def test_property_nthroot_mod_multiple_of_p(p, n, multiplier):
+    """"""
+    Property-based test: For any prime p, any positive integer n, and a = multiplier * p,
+    the equation x**n == a (mod p) always has x = 0 as a root because a % p == 0 and 0**n = 0 == a (mod p).
+    """"""
+    a = multiplier * p
+    roots = nthroot_mod(a, n, p, all_roots=True)
+    
+    assert roots is not None
+    assert 0 in roots
+    
+    # Verify all returned roots actually satisfy the congruence
+    for root in roots:
+        assert (root**n - a) % p == 0","___________________ test_property_nthroot_mod_multiple_of_p ___________________
+  + Exception Group Traceback (most recent call last):
+  |   File ""C:\Users\raksh\Documents\Projects\blindspec\bench\.repo_cache\envs\sympy__sympy\Lib\site-packages\_pytest\runner.py"", line 341, in from_call
+  |     result: Optional[TResult] = func()
+  |                                 ^^^^^^
+  |   File ""C:\Users\raksh\Documents\Projects\blindspec\bench\.repo_cache\envs\sympy__sympy\Lib\site-packages\_pytest\runner.py"", line 262, in <lambda>
+  |     lambda: ihook(item=item, **kwds), when=when, reraise=reraise
+  |  ",,
+A031,sphinx-doc__sphinx-11445,sphinx-doc/sphinx,python,prepend_prolog,<suite>,"import pytest
+from docutils.statemachine import StringList
+from hypothesis import given, strategies as st
+
+from sphinx.util.rst import prepend_prolog
+
+
+@pytest.mark.parametrize(
+    ""initial_content,prolog,expected_content"",
+    [
+        (
+            ["":mod:`mypackage2`"", ""================="", """", ""Content""],
+            "".. |psf| replace:: Python Software Foundation\n"",
+            [
+                "".. |psf| replace:: Python Software Foundation"",
+                """",
+                "":mod:`mypackage2`"",
+                ""================="",
+                """",
+                ""Content"",
+            ],
+        ),
+        (
+            [""Welcome"", ""=======""],
+            "".. |test| replace:: Test\n"",
+            ["".. |test| replace:: Test"", """", ""Welcome"", ""=======""],
+        ),
+    ],
+)
+def","F..                                                                      [100%]
+================================== FAILURES ===================================
+_ test_prepend_prolog_explicit[initial_content0-.. |psf| replace:: Python Software Foundation\n-expected_content0] _
+..\..\blindspec_py_268p3bf1\generated.py:39: in test_prepend_prolog_explicit
+    assert list(content) == expected_content
+E   AssertionError: assert [':mod:`mypac...===', '', ...] == ['.. |psf| re...'', 'Content']
+E     At index 0 diff: ':mod:`mypackage2`' != '.. |psf| replace:: Python Software Foundation'
+E     Left cont",,
+A032,django__django-16263,django/django,python,WhereNode._contains_aggregate,TestUnusedAnnotationsStripping.test_annotation_used_in_filter_retained,"def test_annotation_used_in_filter_retained(self):
+        """"""
+        Annotations referenced in filter operations must be retained during count().
+        """"""
+        qs = Book.objects.annotate(chapters_count=Count('chapters')).filter(chapters_count__gt=2)
+        count_query = qs.query.clone()
+        sql, _ = count_query.get_compiler('default').as_sql()
+        # Since chapters_count is used in the filter, it should be kept in the query
+        assert 'chapters' in sql.lower() or 'chapters_count' in sql.lower()","___ TestUnusedAnnotationsStripping.test_annotation_used_in_filter_retained ____
+..\..\blindspec_py_iw4yjhfs\generated.py:52: in test_annotation_used_in_filter_retained
+    qs = Book.objects.annotate(chapters_count=Count('chapters')).filter(chapters_count__gt=2)
+django\db\models\manager.py:87: in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+django\db\models\query.py:1606: in annotate
+    return self._annotate(args, kwargs, select=True)
+django\db\models\query.py:1654: in _annotate
+    clone.query.add_annotation(
+django\db\models\sql\query.py:1104: in add_annotati",,
+A033,django__django-13128,django/django,python,CombinedExpression.resolve_expression,test_property_temporal_subtraction_addition_duration,"def test_property_temporal_subtraction_addition_duration(td):
+    """"""
+    Property-based test: Combining a temporal subtraction result with a Value
+    DurationField via addition should always construct a valid CombinedExpression
+    whose components correctly maintain DurationField output types.
+    """"""
+    expr = (F('end') - F('start')) + Value(td, output_field=DurationField())
+    
+    # Verify expression tree structure properties
+    assert expr.connector == '+'
+    assert isinstance(expr.rhs, Value)
+    assert isinstance(expr.rhs.output_field, DurationField)
+    
+    # Verify left-hand side is the temporal subtraction
+    subtraction = expr.lhs
+    assert isinstance(subtraction, TemporalSubtraction)
+    assert isinstance(subtraction.output_field, DurationField)","____________ test_property_temporal_subtraction_addition_duration _____________
+..\..\blindspec_py_e4q0pcy1\generated.py:46: in test_property_temporal_subtraction_addition_duration
+    st.timedeltas(min_value=datetime.timedelta(days=0), max_value=datetime.timedelta(days=365)),
+..\..\blindspec_py_e4q0pcy1\generated.py:63: in test_property_temporal_subtraction_addition_duration
+    assert isinstance(subtraction, TemporalSubtraction)
+E   assert False
+E    +  where False = isinstance(<CombinedExpression: F(end) - F(start)>, TemporalSubtraction)
+E   Failing test case: test_property_temporal_subtrac",,
+A034,django__django-11400,django/django,python,RelatedOnlyFieldListFilter.field_choices,TestRelatedFieldFiltersOrdering.test_related_field_list_filter_falls_back_to_meta_ordering,"def test_related_field_list_filter_falls_back_to_meta_ordering(self):
+        """"""
+        RelatedFieldListFilter should fall back to the ordering defined in the
+        related model's Meta.ordering if no ordering is defined on the ModelAdmin.
+        """"""
+        field = MainModel._meta.get_field('related_with_meta')
+        request = RequestFactory().get('/')
+        model_admin = DummyModelAdmin(ordering=None)
+
+        filter_instance = RelatedFieldListFilter(
+            field, request, {}, MainModel, model_admin, 'related_with_meta'
+        )
+
+        choices = filter_instance.field_choices(field, request, model_admin)
+        assert filter_instance is not None","_ TestRelatedFieldFiltersOrdering.test_related_field_list_filter_falls_back_to_meta_ordering _
+..\..\blindspec_py_mwxf_vr0\generated.py:57: in test_related_field_list_filter_falls_back_to_meta_ordering
+    filter_instance = RelatedFieldListFilter(
+django\contrib\admin\filters.py:170: in __init__
+    self.lookup_choices = self.field_choices(field, request, model_admin)
+django\contrib\admin\filters.py:198: in field_choices
+    related_admin = model_admin.admin_site._registry.get(field.remote_field.model)
+E   AttributeError: 'DummyModelAdmin' object has no attribute 'admin_site'
+_ TestRelatedFiel",,
+A035,sympy__sympy-21612,sympy/sympy,python,StrPrinter._print_Mul,test_latex_parsing_nested_fractions,"def test_latex_parsing_nested_fractions():
+    a, b, c = symbols('a b c')
+    latex_expr = ""\\frac{\\frac{a^3+b}{c}}{\\frac{1}{c^2}}""
+    parsed = parse_latex(latex_expr)
+    expected = ((a**3 + b)/c)/(1/(c**2))
+    assert parsed == expected","_____________________ test_latex_parsing_nested_fractions _____________________
+..\..\blindspec_py_qlux9s6n\generated.py:8: in test_latex_parsing_nested_fractions
+    parsed = parse_latex(latex_expr)
+sympy\parsing\latex\__init__.py:35: in parse_latex
+    return _latex.parse_latex(s)
+sympy\parsing\latex\_parse_latex_antlr.py:65: in parse_latex
+    raise ImportError(""LaTeX parsing requires the antlr4 python package,""
+E   ImportError: LaTeX parsing requires the antlr4 python package, provided by pip (antlr4-python2-runtime or antlr4-python3-runtime) or conda (antlr-python-runtime)",,
+A036,django__django-13807,django/django,python,DatabaseWrapper.check_constraints,test_check_constraints_quoted_table_name,"def test_check_constraints_quoted_table_name(sqlite_wrapper):
+    """"""
+    When table names (such as SQL keywords like 'order') are provided,
+    check_constraints must quote them properly using backticks in PRAGMA foreign_key_check(%s)
+    and PRAGMA foreign_key_list(%s).
+    """"""
+    # Suppose foreign_key_check returns a violation: (table_name, rowid, referenced_table_name, foreign_key_index)
+    cursor = MockCursor(fetchall_results=[('order', 1, 'other_table', 0)])
+    wrapper = sqlite_wrapper
+    wrapper.cursor = MagicMock(return_value=cursor)
+
+    wrapper.check_constraints(table_names=['order'])
+
+    # Verify queries were quoted with backticks
+    executed_sql_statements = [q[0] for q in cursor.executed_queries]
+    
+    assert 'PRAGMA foreign_key_check(`order`)' in executed_sql_stateme","__________________ test_check_constraints_quoted_table_name ___________________
+..\..\blindspec_py_4b4ultjr\generated.py:70: in test_check_constraints_quoted_table_name
+    wrapper.check_constraints(table_names=['order'])
+django\db\backends\sqlite3\base.py:325: in check_constraints
+    with self.cursor() as cursor:
+E   TypeError: 'MockCursor' object does not support the context manager protocol",,
+A037,django__django-16136,django/django,python,View.http_method_not_allowed,test_property_async_view_http_method_not_allowed,"async def test_property_async_view_http_method_not_allowed(method_called):
+    """"""Property-based test: for any HTTP method not implemented by an async view
+    (where only 'post' is defined), dispatching that method should successfully
+    return a 405 Method Not Allowed response rather than crashing on await.
+    """"""
+    class DynamicAsyncView(View):
+        async def post(self, request, *args, **kwargs):
+            return HttpResponseNotAllowed([""POST""])
+
+    view = DynamicAsyncView.as_view()
+    request = HttpRequest()
+    request.method = method_called
+
+    response = await view(request)
+    assert response.status_code == 405","______________ test_property_async_view_http_method_not_allowed _______________
+..\..\blindspec_py_xu8f5iud\generated.py:41: in test_property_async_view_http_method_not_allowed
+    @given(
+E   hypothesis.errors.InvalidArgument: Hypothesis doesn't know how to run async test functions like test_property_async_view_http_method_not_allowed.  You'll need to write a custom executor, or use a library like pytest-asyncio or pytest-trio which can handle the translation for you.
+E       See https://hypothesis.readthedocs.io/en/latest/details.html#custom-function-execution",,
+A038,django__django-13807,django/django,python,DatabaseWrapper.check_constraints,test_check_constraints_quoting_sql_keywords,"def test_check_constraints_quoting_sql_keywords():
+    """"""
+    Test that check_constraints properly quotes table names (especially SQL keywords 
+    like 'order') when running PRAGMA foreign_key_check and PRAGMA foreign_key_list.
+    """"""
+    # Create a mock cursor that records executed queries
+    mock_cursor = MagicMock()
+    # Mock return values for fetchall()
+    # 1. PRAGMA foreign_key_check('order') -> returns a violation row:
+    #    (table_name, rowid, referenced_table_name, foreign_key_index)
+    # 2. PRAGMA foreign_key_list('order') -> returns list of foreign keys
+    mock_cursor.execute.side_effect = [
+        MagicMock(fetchall=lambda: [('order', 1, 'other_table', 0)]),
+        MagicMock(fetchall=lambda: [('some_fk_def',)])
+    ]
+
+    # Get a DatabaseWrapper instance for SQLite","_________________ test_check_constraints_quoting_sql_keywords _________________
+..\..\blindspec_py_5uw_eece\generated.py:39: in test_check_constraints_quoting_sql_keywords
+    assert 'PRAGMA foreign_key_check(`order`);' in executed_queries or \
+E   AssertionError: assert ('PRAGMA foreign_key_check(`order`);' in [] or False)
+E    +  where False = any(<generator object test_check_constraints_quoting_sql_keywords.<locals>.<genexpr> at 0x0000022E101F6DC0>)",,
+A039,pallets__flask-5014,pallets/flask,python,Blueprint.__init__,test_blueprint_empty_name_raises_value_error,"def test_blueprint_empty_name_raises_value_error():
+    """"""Unit test: Instantiating a Blueprint with an empty name raises a ValueError.""""""
+    with pytest.raises(ValueError):
+        Blueprint("""", __name__)","________________ test_blueprint_empty_name_raises_value_error _________________
+..\..\blindspec_py_5ve7nnf2\generated.py:8: in test_blueprint_empty_name_raises_value_error
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>",,
+A040,django__django-13315,django/django,python,apply_limit_choices_to_to_formfield,TestLimitChoicesToDuplication.test_apply_limit_choices_to_no_duplicates_with_join,"def test_apply_limit_choices_to_no_duplicates_with_join(self):
+        """"""
+        Verify that applying limit_choices_to with a Q object involving a join
+        does not produce duplicate options in the formfield choices.
+        """"""
+        # Create schema
+        from django.db import connection
+        with connection.schema_editor() as schema_editor:
+            schema_editor.create_model(Author)
+            schema_editor.create_model(Publisher)
+            schema_editor.create_model(Book)
+
+        # Create some test data that might trigger duplication if joins duplicate rows
+        author1 = Author.objects.create(name=""Alice"")
+        author2 = Author.objects.create(name=""Bob"")
+
+        publisher = Publisher.objects.create(name=""PubCo"")
+
+        # Let's create a scenario where limit","_ TestLimitChoicesToDuplication.test_apply_limit_choices_to_no_duplicates_with_join _
+..\..\blindspec_py_fjvijd96\generated.py:91: in test_apply_limit_choices_to_no_duplicates_with_join
+    assert len(choice_values) == len(set(choice_values)), (
+E   TypeError: unhashable type: 'ModelChoiceIteratorValue'
+___ TestLimitChoicesToDuplication.test_property_limit_choices_to_uniqueness ___
+..\..\blindspec_py_fjvijd96\generated.py:96: in test_property_limit_choices_to_uniqueness
+    name1=st.text(min_size=1, max_size=10, alphabet=st.characters(blacklist_characters=[""\0""])),
+..\..\blindspec_py_fjvijd96\",,
+A041,django__django-14238,django/django,python,AutoFieldMeta.__subclasscheck__,test_autofield_meta_subclass_check_direct,"def test_autofield_meta_subclass_check_direct():
+    """"""
+    Unit test to verify that direct subclasses of BigAutoField and SmallAutoField
+    are recognized as subclasses of AutoField via AutoFieldMeta.__subclasscheck__.
+    """"""
+    assert issubclass(CustomBigAutoField, AutoField)
+    assert issubclass(CustomSmallAutoField, AutoField)
+    assert issubclass(CustomAutoField, AutoField)","__________________ test_autofield_meta_subclass_check_direct __________________
+..\..\blindspec_py_69bor0ia\generated.py:32: in test_autofield_meta_subclass_check_direct
+    assert issubclass(CustomBigAutoField, AutoField)
+E   assert False
+E    +  where False = issubclass(CustomBigAutoField, AutoField)",,
+A042,pallets__flask-5014,pallets/flask,python,Blueprint.__init__,test_blueprint_empty_name_property_raises_value_error,"def test_blueprint_empty_name_property_raises_value_error(empty_name):
+    """"""Property-based test: Instantiating a Blueprint with strictly empty name raises ValueError.""""""
+    with pytest.raises(ValueError):
+        Blueprint(empty_name, __name__)","____________ test_blueprint_empty_name_property_raises_value_error ____________
+..\..\blindspec_py_5ve7nnf2\generated.py:20: in test_blueprint_empty_name_property_raises_value_error
+    def test_blueprint_empty_name_property_raises_value_error(empty_name):
+..\..\blindspec_py_5ve7nnf2\generated.py:22: in test_blueprint_empty_name_property_raises_value_error
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+E   Failing test case: test_blueprint_empty_name_property_raises_value_error(
+E       empty_name='',
+E   )",,
+A043,django__django-14787,django/django,python,_multi_decorate,test_method_decorator_property_preserves_attributes,"def test_method_decorator_property_preserves_attributes(value):
+    """"""
+    Property-based test verifying that method_decorator preserves
+    __name__ and other callable attributes across various inputs.
+    """"""
+    obj = DummyClass()
+    # Ensure the decorated method retains its name and docstring / attributes
+    assert obj.dummy_method.__name__ == 'dummy_method'
+    assert obj.dummy_method(value) == value","_____________ test_method_decorator_property_preserves_attributes _____________
+..\..\blindspec_py_56n9owe4\generated.py:35: in test_method_decorator_property_preserves_attributes
+    def test_method_decorator_property_preserves_attributes(value):
+..\..\blindspec_py_56n9owe4\generated.py:43: in test_method_decorator_property_preserves_attributes
+    assert obj.dummy_method(value) == value
+django\utils\decorators.py:43: in _wrapper
+    return bound_method(*args, **kwargs)
+..\..\blindspec_py_56n9owe4\generated.py:12: in inner
+    _ = func.__name__
+E   AttributeError: 'functools.partial' object h",,
+A044,django__django-14155,django/django,python,ResolverMatch.__repr__,test_property_resolver_match_repr_partial,"def test_property_resolver_match_repr_partial(arg_val, kwarg_val):
+    """"""
+    Property-based test: For any arbitrary integer arguments provided to a functools.partial view,
+    ResolverMatch.__repr__() should construct successfully without raising exceptions and should
+    include the underlying function name.
+    """"""
+    partial_view = functools.partial(sample_view, arg_val, b=kwarg_val)
+    match = ResolverMatch(partial_view, args=(), kwargs={}, url_name='prop_test')
+    
+    repr_str = repr(match)
+    assert isinstance(repr_str, str)
+    assert 'sample_view' in repr_str
+    assert 'ResolverMatch' in repr_str","__________________ test_property_resolver_match_repr_partial __________________
+..\..\blindspec_py_wyfbsk2c\generated.py:40: in test_property_resolver_match_repr_partial
+    arg_val=st.integers(),
+..\..\blindspec_py_wyfbsk2c\generated.py:54: in test_property_resolver_match_repr_partial
+    assert 'sample_view' in repr_str
+E   AssertionError: assert 'sample_view' in 'ResolverMatch(func=functools.partial, args=(), kwargs={}, url_name=prop_test, app_names=[], namespaces=[], route=None)'
+E   Failing test case: test_property_resolver_match_repr_partial(
+E       # The test always failed when comment",,
+A045,sympy__sympy-20916,sympy/sympy,python,split_super_sub,test_split_super_sub_greek_with_digits,"def test_split_super_sub_greek_with_digits():
+    # Test that Greek letters (or any non-ascii / extended alphabetic letters)
+    # followed by digits are correctly split into name and subscript, 
+    # matching the behavior of latin letters like 'w0' -> ('w', ['0']).
+    
+    # Existing behavior for Latin letters:
+    assert split_super_sub('w0') == ('w', [], ['0'])
+    
+    # Buggy behavior for Greek letters (omega0):
+    # Currently _name_with_digits_p uses r'^([a-zA-Z]+)([0-9]+)$', 
+    # which fails to match 'ω0' because 'ω' is outside a-zA-Z.
+    assert split_super_sub('ω0') == ('ω', [], ['0'])","___________________ test_split_super_sub_greek_with_digits ____________________
+..\..\blindspec_py_8gv3zzfl\generated.py:15: in test_split_super_sub_greek_with_digits
+    assert split_super_sub('ω0') == ('ω', [], ['0'])
+E   AssertionError: assert ('ω0', [], []) == ('ω', [], ['0'])
+E     At index 0 diff: 'ω0' != 'ω'
+E     Use -v to get more diff",,
+A046,django__django-13315,django/django,python,apply_limit_choices_to_to_formfield,TestLimitChoicesToDuplication.test_property_limit_choices_to_uniqueness,"def test_property_limit_choices_to_uniqueness(self, name1, name2):
+        """"""
+        Property-based test ensuring that regardless of author names and Q object filters
+        with potential overlapping conditions, choices returned in the formfield remain unique.
+        """"""
+        # Ensure tables exist
+        from django.db import connection
+        if not connection.introspection.table_names():
+            with connection.schema_editor() as schema_editor:
+                schema_editor.create_model(Author)
+                schema_editor.create_model(Publisher)
+                schema_editor.create_model(Book)
+
+        Author.objects.all().delete()
+
+        Author.objects.create(name=name1)
+        Author.objects.create(name=name2)
+
+        formfield = ModelChoiceField(
+            querys","___ TestLimitChoicesToDuplication.test_property_limit_choices_to_uniqueness ___
+..\..\blindspec_py_fjvijd96\generated.py:96: in test_property_limit_choices_to_uniqueness
+    name1=st.text(min_size=1, max_size=10, alphabet=st.characters(blacklist_characters=[""\0""])),
+..\..\blindspec_py_fjvijd96\generated.py:129: in test_property_limit_choices_to_uniqueness
+    assert len(choice_values) == len(set(choice_values))
+E   TypeError: unhashable type: 'ModelChoiceIteratorValue'
+E   Failing test case: test_property_limit_choices_to_uniqueness(
+E       # The test always failed when commented parts were v",,
+A047,pallets__flask-5014,pallets/flask,python,Blueprint.__init__,test_blueprint_empty_name_raises_value_error,"def test_blueprint_empty_name_raises_value_error():
+    """"""Verify that trying to create a Blueprint with an empty name raises a ValueError.""""""
+    with pytest.raises(ValueError):
+        Blueprint("""", __name__)","________________ test_blueprint_empty_name_raises_value_error _________________
+..\..\blindspec_py_1u8phecc\generated.py:7: in test_blueprint_empty_name_raises_value_error
+    with pytest.raises(ValueError):
+E   Failed: DID NOT RAISE <class 'ValueError'>",,
+A048,sympy__sympy-21612,sympy/sympy,python,StrPrinter._print_Mul,test_latex_parsing_nested_fractions_specific,"def test_latex_parsing_nested_fractions_specific():
+    """"""
+    Test the specific issue described in the contract:
+    parsing `\\frac{\\frac{a^3+b}{c}}{\\frac{1}{c^2}}` should yield
+    the expected expression with correct bracket grouping in the denominator:
+    `((a**3 + b)/c)/(1/(c**2))` rather than `((a**3 + b)/c)/1/(c**2)`.
+    """"""
+    latex_expr = r""\frac{\frac{a^3+b}{c}}{\frac{1}{c^2}}""
+    parsed = parse_latex(latex_expr)
+    
+    # Expected string representation structure according to the issue description
+    a, b, c = symbols('a b c')
+    expected_expr = ((a**3 + b) / c) / (1 / (c**2))
+    
+    assert sstr(parsed) == sstr(expected_expr)","________________ test_latex_parsing_nested_fractions_specific _________________
+..\..\blindspec_py_9ycm0l91\generated.py:15: in test_latex_parsing_nested_fractions_specific
+    parsed = parse_latex(latex_expr)
+sympy\parsing\latex\__init__.py:35: in parse_latex
+    return _latex.parse_latex(s)
+sympy\parsing\latex\_parse_latex_antlr.py:65: in parse_latex
+    raise ImportError(""LaTeX parsing requires the antlr4 python package,""
+E   ImportError: LaTeX parsing requires the antlr4 python package, provided by pip (antlr4-python2-runtime or antlr4-python3-runtime) or conda (antlr-python-runtime)",,
+A049,django__django-11400,django/django,python,ForeignObjectRel.get_choices,test_property_related_field_list_filter_ordering_fallback,"def test_property_related_field_list_filter_ordering_fallback(ordering_fields):
+    """"""
+    Property-based test ensuring that RelatedFieldListFilter falls back to 
+    the related model's Meta.ordering when no explicit ordering is provided 
+    via model_admin.
+    """"""
+    tuple_ordering = tuple(ordering_fields)
+    mock_model = MockModel(ordering=tuple_ordering)
+    mock_field = MockField(related_model=mock_model)
+    mock_field.remote_field = MockForeignObjectRel(related_model=mock_model, ordering=tuple_ordering)
+
+    model_admin = MagicMock()
+    model_admin.ordering = None
+
+    # Instantiate RelatedFieldListFilter
+    # We can mock out the parent init behavior if needed or pass valid test dummies.
+    filter_instance = object.__new__(RelatedFieldListFilter)
+    filter_instance.field = ","__________ test_property_related_field_list_filter_ordering_fallback __________
+..\..\blindspec_py_5kf96nzc\generated.py:44: in test_property_related_field_list_filter_ordering_fallback
+    def test_property_related_field_list_filter_ordering_fallback(ordering_fields):
+..\..\blindspec_py_5kf96nzc\generated.py:70: in test_property_related_field_list_filter_ordering_fallback
+    assert choices == list(tuple_ordering)
+E   AssertionError: assert [] == ['0']
+E     Right contains one more item: '0'
+E     Use -v to get more diff
+E   Failing test case: test_property_related_field_list_filter_ordering_",,
+A050,django__django-13807,django/django,python,DatabaseWrapper.check_constraints,test_check_constraints_table_names_none,"def test_check_constraints_table_names_none(sqlite_wrapper):
+    """"""
+    When table_names is None, check_constraints should execute 'PRAGMA foreign_key_check'
+    without specifying table names.
+    """"""
+    cursor = MockCursor(fetchall_results=[])
+    wrapper = sqlite_wrapper
+
+    # Mock connection and cursor behavior inside wrapper if necessary
+    # Or test how check_constraints interacts with a cursor.
+    # Since check_constraints typically opens a cursor via connection.cursor(), we can mock wrapper.cursor():
+    wrapper.cursor = MagicMock(return_value=cursor)
+
+    wrapper.check_constraints(table_names=None)
+
+    assert len(cursor.executed_queries) == 1
+    assert cursor.executed_queries[0][0] == 'PRAGMA foreign_key_check'","___________________ test_check_constraints_table_names_none ___________________
+..\..\blindspec_py_4b4ultjr\generated.py:53: in test_check_constraints_table_names_none
+    wrapper.check_constraints(table_names=None)
+django\db\backends\sqlite3\base.py:325: in check_constraints
+    with self.cursor() as cursor:
+E   TypeError: 'MockCursor' object does not support the context manager protocol",,
+A051,django__django-14787,django/django,python,_multi_decorate,test_method_decorator_preserves_wrapper_assignments,"def test_method_decorator_preserves_wrapper_assignments():
+    """"""
+    Test that method_decorator correctly preserves wrapper assignments
+    even when _multi_decorate creates a partial object internally.
+    """"""
+    obj = DummyClass()
+    # If wrapper assignments are not preserved, accessing __name__ on 
+    # the partial object or inner function might fail or raise AttributeError.
+    assert obj.dummy_method(42) == 42","_____________ test_method_decorator_preserves_wrapper_assignments _____________
+..\..\blindspec_py_56n9owe4\generated.py:31: in test_method_decorator_preserves_wrapper_assignments
+    assert obj.dummy_method(42) == 42
+django\utils\decorators.py:43: in _wrapper
+    return bound_method(*args, **kwargs)
+..\..\blindspec_py_56n9owe4\generated.py:12: in inner
+    _ = func.__name__
+E   AttributeError: 'functools.partial' object has no attribute '__name__'. Did you mean: '__ne__'?",,
+A052,django__django-12050,django/django,python,Query.resolve_lookup_value,test_resolve_lookup_value_preserves_list_type,"def test_resolve_lookup_value_preserves_list_type():
+    """"""
+    Query.resolve_lookup_value should preserve the iterable type (list vs tuple)
+    of the input value, rather than always coercing lists to tuples.
+    """"""
+    query = Query(DummyModel)
+    
+    # Test with a list input
+    list_val = ['a', 'b', 'c']
+    resolved_list = query.resolve_lookup_value(list_val, can_reuse=None, allow_joins=True, simple_col=False)
+    
+    assert isinstance(resolved_list, list), f""Expected list, got {type(resolved_list)}""
+    assert resolved_list == list_val
+
+    # Test with a tuple input
+    tuple_val = ('a', 'b', 'c')
+    resolved_tuple = query.resolve_lookup_value(tuple_val, can_reuse=None, allow_joins=True, simple_col=False)
+    
+    assert isinstance(resolved_tuple, tuple), f""Expected tuple, got ","________________ test_resolve_lookup_value_preserves_list_type ________________
+..\..\blindspec_py_f_b57ga0\generated.py:24: in test_resolve_lookup_value_preserves_list_type
+    assert isinstance(resolved_list, list), f""Expected list, got {type(resolved_list)}""
+E   AssertionError: Expected list, got <class 'tuple'>
+E   assert False
+E    +  where False = isinstance(('a', 'b', 'c'), list)",,
+A053,django__django-14238,django/django,python,AutoFieldMeta.__subclasscheck__,test_subclass_check_for_small_auto_field_subclass,"def test_subclass_check_for_small_auto_field_subclass():
+    """"""
+    Subclasses of SmallAutoField should be recognized as subclasses of AutoField
+    via __subclasscheck__ on AutoFieldMeta.
+    """"""
+    class MySmallAutoField(SmallAutoField):
+        pass
+
+    assert issubclass(MySmallAutoField, AutoField)","______________ test_subclass_check_for_small_auto_field_subclass ______________
+..\..\blindspec_py__wmrbk6v\generated.py:25: in test_subclass_check_for_small_auto_field_subclass
+    assert issubclass(MySmallAutoField, AutoField)
+E   AssertionError: assert False
+E    +  where False = issubclass(<class 'generated.test_subclass_check_for_small_auto_field_subclass.<locals>.MySmallAutoField'>, AutoField)",,
+A054,sympy__sympy-18199,sympy/sympy,python,nthroot_mod,test_nthroot_mod_zero_root,"def test_nthroot_mod_zero_root():
+    # Specification check: When a % p == 0, x = 0 mod p is a root of x**n = a mod p
+    # Example: nthroot_mod(17*17, 5, 17) has a root 0 mod 17.
+    
+    # Check default return (smallest root or single root)
+    res = nthroot_mod(17 * 17, 5, 17)
+    assert res == 0
+
+    # Check with all_roots=True, should include 0
+    all_res = nthroot_mod(17 * 17, 5, 17, all_roots=True)
+    assert all_res is not None
+    assert 0 in all_res
+
+    # Test another case where a is a multiple of p
+    # e.g., x**3 = 8 mod 2 -> 8 is divisible by 2
+    res_single = nthroot_mod(8, 3, 2)
+    assert res_single == 0
+
+    res_all = nthroot_mod(8, 3, 2, all_roots=True)
+    assert res_all is not None
+    assert 0 in res_all","_________________________ test_nthroot_mod_zero_root __________________________
+..\..\blindspec_py_fjymw5lm\generated.py:20: in test_nthroot_mod_zero_root
+    assert res_single == 0
+E   assert 1 == 0",,
+A055,django__django-15268,django/django,python,ModelOperation.reduce,test_alter_index_together_different_models_no_reduction,"def test_alter_index_together_different_models_no_reduction():
+    """"""
+    AlterIndexTogether operations on different models should not reduce.
+    """"""
+    op1 = AlterIndexTogether(
+        name='mymodel1',
+        index_together=set(),
+    )
+    op2 = AlterIndexTogether(
+        name='mymodel2',
+        index_together={('col',)},
+    )
+    
+    reduced = op1.reduce(op2, 'app_label')
+    assert reduced is False","___________ test_alter_index_together_different_models_no_reduction ___________
+..\..\blindspec_py_q6kzcfxi\generated.py:75: in test_alter_index_together_different_models_no_reduction
+    assert reduced is False
+E   assert True is False",,
+A056,django__django-12050,django/django,python,Query.resolve_lookup_value,test_resolve_lookup_value_preserves_iterable_type,"def test_resolve_lookup_value_preserves_iterable_type(input_val, expected_type):
+    """"""
+    Query.resolve_lookup_value should preserve the input iterable type (e.g., list
+    remains list, tuple remains tuple) rather than coercing lists to tuples.
+    """"""
+    query = Query(DummyModel)
+    resolved = query.resolve_lookup_value(input_val, can_reuse=None, allow_joins=True, simple_col=False)
+    
+    assert isinstance(resolved, expected_type)
+    assert list(resolved) == list(input_val)","_____ test_resolve_lookup_value_preserves_iterable_type[input_val0-list] ______
+..\..\blindspec_py_jcpp07ru\generated.py:26: in test_resolve_lookup_value_preserves_iterable_type
+    assert isinstance(resolved, expected_type)
+E   AssertionError: assert False
+E    +  where False = isinstance((1, 2, 3), <class 'list'>)",,
+A057,sympy__sympy-21612,sympy/sympy,python,StrPrinter._print_Mul,test_latex_fraction_parsing_brackets,"def test_latex_fraction_parsing_brackets():
+    # Test specific case from the specification where missing brackets
+    # in the denominator caused an incorrect parse structure.
+    # LaTeX: \frac{\frac{a^3+b}{c}}{\frac{1}{c^2}}
+    # Expected expression: ((a**3 + b)/c)/(1/(c**2))
+    a, b, c = symbols('a b c')
+    latex_str = r""\frac{\frac{a^3+b}{c}}{\frac{1}{c^2}}""
+    parsed_expr = parse_latex(latex_str)
+    
+    expected_expr = ((a**3 + b) / c) / (1 / (c**2))
+    
+    assert parsed_expr == expected_expr","____________________ test_latex_fraction_parsing_brackets _____________________
+..\..\blindspec_py_9j9l00b4\generated.py:12: in test_latex_fraction_parsing_brackets
+    parsed_expr = parse_latex(latex_str)
+sympy\parsing\latex\__init__.py:35: in parse_latex
+    return _latex.parse_latex(s)
+sympy\parsing\latex\_parse_latex_antlr.py:65: in parse_latex
+    raise ImportError(""LaTeX parsing requires the antlr4 python package,""
+E   ImportError: LaTeX parsing requires the antlr4 python package, provided by pip (antlr4-python2-runtime or antlr4-python3-runtime) or conda (antlr-python-runtime)",,
+A058,django__django-13128,django/django,python,CombinedExpression.resolve_expression,test_temporal_subtraction_direct,"def test_temporal_subtraction_direct():
+    """"""
+    Test that subtracting two DateTime fields yields a TemporalSubtraction
+    whose output_field is automatically resolved to a DurationField,
+    allowing further arithmetic without raising a mixed-types FieldError.
+    """"""
+    expr = (F('end') - F('start')) + Value(datetime.timedelta(), output_field=DurationField())
+    
+    # Check that it resolves successfully without needing ExpressionWrapper explicitly
+    # We test resolve_expression behavior / structure.
+    # Since we don't have a live DB connection in pure blind unit tests without setup,
+    # we inspect the expression structure and output field resolution.
+    assert isinstance(expr, CombinedExpression)
+    # The left side of the outer addition should be TemporalSubtraction
+    su","______________________ test_temporal_subtraction_direct _______________________
+..\..\blindspec_py_e4q0pcy1\generated.py:27: in test_temporal_subtraction_direct
+    assert isinstance(subtraction_expr, TemporalSubtraction)
+E   assert False
+E    +  where False = isinstance(<CombinedExpression: F(end) - F(start)>, TemporalSubtraction)",,
+A059,sympy__sympy-21612,sympy/sympy,python,StrPrinter._print_Mul,test_property_nested_fraction_parsing,"def test_property_nested_fraction_parsing(a, b, c):
+    """"""
+    Property-based test ensuring that nested fraction expressions parsed from LaTeX 
+    maintain proper associativity and do not drop necessary denominator parentheses.
+    """"""
+    # Constructing a comparable LaTeX string with numerical or symbolic variations
+    latex_str = f""\\frac{{\\frac{{a^{a}+b}}{{c}}}}{{\\frac{{1}}{{c^{c}}}}}""
+    parsed = parse_latex(latex_str)
+    
+    sym_a, sym_b, sym_c = symbols('a b c')
+    expected = ((sym_a**a + sym_b) / sym_c) / (1 / (sym_c**c))
+    
+    assert sstr(parsed) == sstr(expected)","____________________ test_property_nested_fraction_parsing ____________________
+..\..\blindspec_py_9ycm0l91\generated.py:25: in test_property_nested_fraction_parsing
+    a=st.integers(min_value=1, max_value=5),
+..\..\blindspec_py_9ycm0l91\generated.py:36: in test_property_nested_fraction_parsing
+    parsed = parse_latex(latex_str)
+sympy\parsing\latex\__init__.py:35: in parse_latex
+    return _latex.parse_latex(s)
+sympy\parsing\latex\_parse_latex_antlr.py:65: in parse_latex
+    raise ImportError(""LaTeX parsing requires the antlr4 python package,""
+E   ImportError: LaTeX parsing requires the antl",,
+A060,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_with_years_less_than_1000,"def test_dateformat_y_with_years_less_than_1000(year, expected_y):
+    """"""
+    Verify that the 'y' format character correctly pads years < 1000 with
+    leading zeros, maintaining consistency with python's datetime.strftime('%y')
+    and PHP's date('y').
+    """"""
+    dt = datetime.datetime(year, 4, 5, 6, 7)
+    df = dateformat.DateFormat(dt)
+    assert df.format(""y"") == expected_y
+    assert dateformat.format(dt, ""y"") == expected_y","_____________ test_dateformat_y_with_years_less_than_1000[123-23] _____________
+..\..\blindspec_py_wltw7k06\generated.py:26: in test_dateformat_y_with_years_less_than_1000
+    assert df.format(""y"") == expected_y
+E   AssertionError: assert '3' == '23'
+E     - 23
+E     + 3",,
+A061,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_with_two_digit_year,"def test_dateformat_y_with_two_digit_year():
+    """"""Test 2-digit years (< 100) produce 2 digits with leading zeros.""""""
+    d = datetime.datetime(45, 5, 15, 12, 0, 0)
+    assert dateformat.format(d, ""y"") == ""45""","____________________ test_dateformat_y_with_two_digit_year ____________________
+..\..\blindspec_py_vgbewl0o\generated.py:24: in test_dateformat_y_with_two_digit_year
+    assert dateformat.format(d, ""y"") == ""45""
+E   AssertionError: assert '' == '45'
+E     - 45",,
+A062,django__django-16263,django/django,python,WhereNode._contains_aggregate,test_count_retains_referenced_annotations_in_ordering,"def test_count_retains_referenced_annotations_in_ordering():
+    """"""
+    If an annotation is referenced in queryset ordering, calling count() should
+    retain that annotation in the query (or at least handle it correctly).
+    """"""
+    qs = Book.objects.annotate(chapters_count=Count(""chapters"")).order_by(""chapters_count"")
+    
+    assert qs.count() == 0","____________ test_count_retains_referenced_annotations_in_ordering ____________
+..\..\blindspec_py_yhls88zs\generated.py:73: in test_count_retains_referenced_annotations_in_ordering
+    qs = Book.objects.annotate(chapters_count=Count(""chapters"")).order_by(""chapters_count"")
+django\db\models\manager.py:87: in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+django\db\models\query.py:1606: in annotate
+    return self._annotate(args, kwargs, select=True)
+django\db\models\query.py:1654: in _annotate
+    clone.query.add_annotation(
+django\db\models\sql\query.py:1104: in ",,
+A063,django__django-11400,django/django,python,RelatedOnlyFieldListFilter.field_choices,TestRelatedFieldFiltersOrdering.test_related_only_field_list_filter_respects_model_admin_ordering,"def test_related_only_field_list_filter_respects_model_admin_ordering(self):
+        """"""
+        RelatedOnlyFieldListFilter should respect the ordering defined on the
+        related model's ModelAdmin class or fall back properly by passing the
+        ordering kwarg to field.get_choices().
+        """"""
+        field = MainModel._meta.get_field('related_without_meta')
+        request = RequestFactory().get('/')
+        model_admin = DummyModelAdmin(ordering=['-name'])
+
+        filter_instance = RelatedOnlyFieldListFilter(
+            field, request, {}, MainModel, model_admin, 'related_without_meta'
+        )
+
+        choices = filter_instance.field_choices(field, request, model_admin)
+        assert filter_instance is not None","_ TestRelatedFieldFiltersOrdering.test_related_only_field_list_filter_respects_model_admin_ordering _
+..\..\blindspec_py_mwxf_vr0\generated.py:74: in test_related_only_field_list_filter_respects_model_admin_ordering
+    filter_instance = RelatedOnlyFieldListFilter(
+django\contrib\admin\filters.py:170: in __init__
+    self.lookup_choices = self.field_choices(field, request, model_admin)
+django\contrib\admin\filters.py:421: in field_choices
+    pk_qs = model_admin.get_queryset(request).distinct().values_list('%s__pk' % self.field_path, flat=True)
+E   AttributeError: 'DummyModelAdmin' object has ",,
+A064,django__django-13670,django/django,python,DateFormat.y,test_dateformat_y_with_years_less_than_1000,"def test_dateformat_y_with_years_less_than_1000():
+    # Test years with 3 digits, 2 digits, and 1 digit to ensure 'y' format
+    # always outputs a 2-digit zero-padded representation (consistent with strftime('%y')).
+    
+    # Year 123 -> '23'
+    dt_123 = datetime.datetime(123, 4, 5, 6, 7)
+    assert dateformat.format(dt_123, ""y"") == ""23""
+
+    # Year 45 -> '45'
+    dt_45 = datetime.datetime(45, 4, 5, 6, 7)
+    assert dateformat.format(dt_45, ""y"") == ""45""
+
+    # Year 7 -> '07'
+    dt_7 = datetime.datetime(7, 4, 5, 6, 7)
+    assert dateformat.format(dt_7, ""y"") == ""07""
+
+    # Year 999 -> '99'
+    dt_999 = datetime.datetime(999, 4, 5, 6, 7)
+    assert dateformat.format(dt_999, ""y"") == ""99""
+
+    # Standard year >= 1000 should continue to work normally (e.g. 2020 -> '20')
+    dt_2020 = dateti","_________________ test_dateformat_y_with_years_less_than_1000 _________________
+..\..\blindspec_py_y2m2rt0a\generated.py:11: in test_dateformat_y_with_years_less_than_1000
+    assert dateformat.format(dt_123, ""y"") == ""23""
+E   AssertionError: assert '3' == '23'
+E     - 23
+E     + 3",,
