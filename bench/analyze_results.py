@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Statistical analysis and publication figure generator for BlindSpec logs.
 
+For a merged run, use --input bench/gha_run3 --out paper/generated.
+This checks the merged summary against the task logs and writes three LaTeX
+tables, two PDF/PNG figures, analysis.json and failure_modes.csv.
+
+Legacy mode (without --input)
 Reads per-task evaluation records from ``bench/logs/tasks/*.jsonl`` and writes
 publication-ready tables, figures, diagnostic extracts, and a blinded audit CSV
 template into ``paper/`` (all numbers computed directly from logs):
@@ -1381,10 +1386,322 @@ def analyze(
     return bundle
 
 
+# Merged run analysis. Each contrast uses its own matched cohort.
+PAPER_PAIRS = (
+    ("C1", "C2"), ("C1", "C3"), ("C4_unit", "C1"),
+    ("C4_unit", "C2"), ("C4_unit", "C4_c1"), ("C4_prop", "C3"),
+)
+OUTCOMES = ("f2p_catch", "p2f_false_positive")
+METRICS = ("f2p", "p2f", "precision")
+FAILURE_MODES = (
+    "quota_429", "parent_skipped", "sandbox_import_crash", "syntax_error",
+    "true_f2p", "false_positive_p2f", "pass_both", "other",
+)
+
+
+def failure_mode(record: dict) -> str:
+    """Diagnose runner failures even when the benchmark recorded an ordinary P2F."""
+    error = str(record.get("error") or "").lower()
+    if re.search(r"\b429\b|resource_exhausted|quota exceeded|too many requests", error):
+        return "quota_429"
+    if "did not complete cleanly" in error and "skipping" in error:
+        return "parent_skipped"
+    output = "\n".join(str(record.get(k) or "") for k in ("error", "buggy_out", "fixed_out")).lower()
+    if "syntax error" in error or re.search(
+        r"syntaxerror|invalid syntax|failed to parse source|unexpected token|indentationerror", output
+    ):
+        return "syntax_error"
+    if re.search(
+        r"importerror|modulenotfounderror|no module named|cannot find (module|package)|"
+        r"failed to resolve import|cannot import name|err_module_not_found|"
+        r"sandbox (error|crash|timeout)|segmentation fault|timed out|timeout expired|"
+        r"error collecting |failed to load module|error loading .+ module", output
+    ) or any(record.get(k) in {"error", "timeout", "crash"} for k in ("buggy_status", "fixed_status")):
+        return "sandbox_import_crash"
+    if record.get("test_syntax_ok") is False and (record.get("test_code") or not error or "syntax" in error):
+        return "syntax_error"
+    if record.get("eval_status") == "ok":
+        if record.get("f2p_catch"):
+            return "true_f2p"
+        if record.get("p2f_false_positive"):
+            return "false_positive_p2f"
+        if all(record.get(k) is False for k in OUTCOMES):
+            return "pass_both"
+    return "other"
+
+
+def _mcnemar(pairs: list[tuple[bool, bool]]) -> dict:
+    """Report the corrected asymptotic test separately from the exact test."""
+    b = pairs.count((True, False))
+    c = pairs.count((False, True))
+    discordant = b + c
+    chi2 = max(0, abs(b - c) - 1) ** 2 / discordant if discordant else 0.0
+    p_exact = 1.0
+    if discordant:
+        try:
+            from scipy.stats import binomtest
+        except ImportError:
+            p_exact = exact_mcnemar_test(b, c)
+        else:
+            p_exact = float(binomtest(b, discordant, 0.5).pvalue)
+    return {
+        "n": len(pairs), "a_only": b, "b_only": c,
+        "chi2_cc": chi2 if pairs else None,
+        "p_cc": math.erfc(math.sqrt(chi2 / 2)) if pairs else None,
+        "p_exact": p_exact if pairs else None,
+    }
+
+
+def _percentile(values: list[float], q: float) -> float:
+    pos = q * (len(values) - 1)
+    i = int(pos)
+    return values[i] + (pos - i) * (values[math.ceil(pos)] - values[i])
+
+
+def _effects(sample: list[tuple]) -> tuple:
+    """Compute B minus A, recomputing each precision denominator on every draw."""
+    if not sample:
+        return None, None, None
+    fa, pa, fb, pb = map(sum, zip(*sample))
+    precision = fb / (fb + pb) - fa / (fa + pa) if (fb + pb) and (fa + pa) else None
+    return (fb - fa) / len(sample), (pb - pa) / len(sample), precision
+
+
+def paired_comparison(by_task: dict, a: str, b: str, *, resamples: int = 10_000, seed: int = 42) -> dict:
+    """Bootstrap whole task pairs. Undefined ratios are omitted, never imputed."""
+    if resamples < 1:
+        raise ValueError("resamples must be positive")
+    sample = []
+    for iid in common_evaluated_tasks(by_task, [a, b]):
+        row = tuple(by_task[iid][cond].get(key) for cond in (a, b) for key in OUTCOMES)
+        if None not in row:
+            sample.append(row)
+    tests = [
+        _mcnemar([(fa, fb) for fa, pa, fb, pb in sample]),
+        _mcnemar([(pa, pb) for fa, pa, fb, pb in sample]),
+        # Correctness is binary only for tasks flagged on both sides.
+        _mcnemar([(fa, fb) for fa, pa, fb, pb in sample if (fa or pa) and (fb or pb)]),
+    ]
+    rng = random.Random(seed)
+    draws = [[], [], []]
+    if sample:
+        for _ in range(resamples):
+            for values, delta in zip(draws, _effects(rng.choices(sample, k=len(sample)))):
+                if delta is not None:
+                    values.append(delta)
+    result = {"a": a, "b": b, "n_paired": len(sample)}
+    for metric, delta, values, test in zip(METRICS, _effects(sample), draws, tests):
+        values.sort()
+        result[metric] = {
+            "delta_b_minus_a": delta, "valid_resamples": len(values),
+            "ci95": [_percentile(values, q) for q in (0.025, 0.975)] if values else [None, None],
+            "mcnemar": test,
+        }
+    return result
+
+
+def _read_merged(root: Path) -> dict:
+    """Read only the merged file. Refuse to conflate different models or modes."""
+    tasks = defaultdict(dict)
+    runs = set()
+    with (root / "logs/merged/all_records.jsonl").open(encoding="utf-8-sig") as fh:
+        for number, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            iid, cond = rec["instance_id"], rec["condition"]
+            if cond not in ALL_CONDITIONS or cond in tasks[iid]:
+                raise ValueError(f"Unknown or duplicate condition {cond} for {iid} on line {number}")
+            runs.add((rec.get("mode"), rec.get("model")))
+            if tasks[iid]:
+                first = next(iter(tasks[iid].values()))
+                if any(rec.get(k) != first.get(k) for k in ("repo", "language")):
+                    raise ValueError(f"Inconsistent task metadata for {iid}")
+            if any(rec.get(k) is not None and not isinstance(rec[k], bool) for k in OUTCOMES):
+                raise ValueError(f"Expected boolean outcomes on line {number}")
+            tasks[iid][cond] = rec
+    if len(runs) != 1:
+        raise ValueError("Expected one nonempty merged model/mode run")
+    return dict(sorted(tasks.items()))
+
+
+def _paper_summary(tasks: dict, cond: str) -> dict:
+    s = summarize_condition(tasks, cond)
+    rows = [d[cond] for d in tasks.values() if cond in d]
+    modes = Counter(map(failure_mode, rows))
+    costs = [r.get("token_cost_usd") for r in rows]
+    return {
+        **{k: s[k] for k in (
+            "n_tasks", "n_evaluated", "f2p_count", "f2p_denom", "p2f_count", "p2f_denom",
+            "precision_denom", "f2p_rate", "p2f_rate", "precision",
+        )},
+        "avg_token_cost_usd": math.fsum(costs) / len(rows) if rows and None not in costs else None,
+        "failure_modes": {name: modes[name] for name in FAILURE_MODES},
+    }
+
+
+def _check_summary(root: Path, groups: list[dict]) -> None:
+    lookup = {(g["scope"], g["language"], g["repo"]): g["conditions"] for g in groups}
+    checked = set()
+    with (root / "summary.csv").open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            key = (row["scope"], row["language"], row["repo"])
+            cond = next((c for c in ALL_CONDITIONS if row["condition"] == c
+                         or row["condition"].startswith(c + "_")), None)
+            if key not in lookup or cond not in lookup[key]:
+                raise ValueError(f"Unmatched summary.csv row {key} {row['condition']}")
+            actual = lookup[key][cond]
+            for field in ("n_tasks", "n_evaluated", "f2p_rate", "p2f_rate", "precision", "avg_token_cost_usd"):
+                if field not in row or not row[field]:
+                    continue
+                expected = None if row[field] == "N/A" else float(row[field])
+                value = actual[field]
+                if field == "avg_token_cost_usd" and value is None:
+                    actual[field] = expected
+                    continue
+                tolerance = 5.001e-7 if field == "avg_token_cost_usd" else 5.001e-5
+                if value != expected and (None in (value, expected) or not math.isclose(value, expected, abs_tol=tolerance)):
+                    raise ValueError(f"summary.csv mismatch for {key} {cond} {field}")
+            if key[0] == "combined":
+                checked.add(cond)
+    if checked != set(groups[0]["conditions"]):
+        raise ValueError("Missing combined conditions in summary.csv")
+
+
+def _tex(text: str) -> str:
+    escaped = {c: "\\" + c for c in "&%$#_{}"}
+    escaped.update({"~": r"\textasciitilde{}", "^": r"\textasciicircum{}", "\\": r"\textbackslash{}"})
+    return "".join(escaped.get(c, c) for c in text)
+
+
+def _table(out: Path, stem: str, caption: str, columns: str, header: str, rows: list[str], note: str) -> None:
+    text = "\n".join([
+        r"% Requires booktabs and graphicx.",
+        r"\begin{table*}[t]", r"\centering\small",
+        rf"\caption{{{caption}}}\label{{tab:blindspec-{stem.replace('_', '-')}}}",
+        r"\setlength{\tabcolsep}{4pt}",
+        r"\resizebox{\linewidth}{!}{%", rf"\begin{{tabular}}{{@{{}}{columns}@{{}}}}",
+        r"\toprule", header + r" \\", r"\midrule", *rows,
+        r"\bottomrule", r"\end{tabular}%", r"}\par\smallskip",
+        r"\begin{minipage}{\linewidth}\footnotesize " + note + r"\end{minipage}",
+        r"\end{table*}", "",
+    ])
+    (out / f"{stem}_table.tex").write_text(text, encoding="utf-8")
+
+
+def _paper_tables(out: Path, groups: list[dict], resamples: int) -> None:
+    def pct(v):
+        return "--" if v is None else f"{100 * v:.1f}"
+
+    def row(*cells):
+        return " & ".join(map(str, cells)) + r" \\"
+
+    names = {"all": "Combined", "python": "Python", "typescript": "TypeScript"}
+    main, repos = [], []
+    for g in groups:
+        lang = names.get(g["language"], _tex(g["language"]))
+        if g["scope"] == "repo":
+            counts = []
+            for c in ALL_CONDITIONS:
+                s = g["conditions"].get(c)
+                counts.append(f"{s['f2p_count']}/{s['p2f_count']}/{s['n_evaluated']}" if s else "--")
+            repos.append(row(lang, _tex(g["repo"]), g["n_tasks"], *counts))
+            continue
+        if main:
+            main.append(r"\midrule")
+        for c, s in g["conditions"].items():
+            cost = s["avg_token_cost_usd"]
+            main.append(row(lang, _tex(c), f"{s['n_evaluated']}/{s['n_tasks']}",
+                            pct(s["f2p_rate"]), pct(s["p2f_rate"]), pct(s["precision"]),
+                            "--" if cost is None else f"{1000 * cost:.3f}"))
+    _table(out, "main_2x3", r"Generator and ambiguity filter results by language.", "llrrrrr",
+           r"Group & Condition & Eval./total & F2P (\%) & P2F (\%) & Prec. (\%) & USD/1k", main,
+           r"C1 uses code, C2 uses blind unit tests and C3 adds properties. "
+           r"C4\_c1, C4\_unit and C4\_prop filter C1, C2 and C3 respectively. "
+           r"Rates use logged outcomes. Precision is F2P/(F2P+P2F). Dashes indicate undefined values. "
+           r"Cost is the mean per 1,000 tasks including errors.")
+    _table(out, "repo_breakdown", "Logged outcomes by repository.", "llrcccccc",
+           "Language & Repository & Tasks & " + " & ".join(map(_tex, ALL_CONDITIONS)), repos,
+           r"Cells show F2P count / P2F count / evaluated tasks. A zero denominator means no evaluations.")
+
+    rows = []
+    for comparison in groups[0]["comparisons"]:
+        if rows:
+            rows.append(r"\addlinespace")
+        for metric, label in zip(METRICS, ("F2P", "P2F", r"Prec.$^\dagger$")):
+            effect = comparison[metric]
+            test = effect["mcnemar"]
+            lo, hi = effect["ci95"]
+            rows.append(row(
+                _tex(comparison["a"]), _tex(comparison["b"]), label, comparison["n_paired"],
+                pct(effect["delta_b_minus_a"]), f"[{pct(lo)}, {pct(hi)}]" if lo is not None else "--",
+                test["n"], f"{test['a_only']}/{test['b_only']}",
+                "--" if not test["n"] else f"{test['chi2_cc']:.2f}",
+                *(format_p_value(test[key], latex=True) if test["n"] else "--" for key in ("p_cc", "p_exact")),
+            ))
+    _table(out, "significance", "Paired contrasts across both languages.", "lllrrrrrrrr",
+           r"A & B & Metric & $n$ & $\Delta$ & 95\% CI & $n_t$ & $b/c$ & $\chi^2_c$ & $p_c$ & $p_{\rm exact}$",
+           rows, rf"Changes are B minus A in percentage points over $n$ matched evaluations. "
+           rf"Intervals use {resamples:,} paired bootstrap draws and omit undefined ratios. "
+           r"McNemar tests use $n_t$ tasks with A-only/B-only counts $b/c$. "
+           r"$\chi^2_c$ and $p_c$ use a continuity correction. Exact two-sided binomial $p$-values are unadjusted. "
+           r"$^\dagger$Precision intervals use all matched tasks. The test compares correctness only on jointly flagged tasks.")
+
+
+def analyze_merged(root: Path, out: Path, *, seed: int = 42, resamples: int = 10_000,
+                   skip_plots: bool = False) -> dict:
+    """Generate a paper bundle without touching the original audit or legacy figures."""
+    tasks = _read_merged(root)
+    subsets = defaultdict(dict)
+    subsets["combined", "all", "all"] = tasks
+    for iid, d in tasks.items():
+        r = next(iter(d.values()))
+        lang, repo = r["language"].lower(), r["repo"]
+        subsets["language", lang, "all"][iid] = d
+        subsets["repo", lang, repo][iid] = d
+
+    groups = []
+    for (scope, lang, repo), subset in sorted(subsets.items()):
+        groups.append({
+            "scope": scope, "language": lang, "repo": repo, "n_tasks": len(subset),
+            "conditions": {c: _paper_summary(subset, c) for c in present_conditions(subset)},
+            "comparisons": [paired_comparison(subset, a, b, resamples=resamples, seed=seed)
+                            for a, b in PAPER_PAIRS],
+        })
+    _check_summary(root, groups)
+    first = next(record for task in tasks.values() for record in task.values())
+    report = {
+        "model": first.get("model"), "mode": first.get("mode"), "n_tasks": len(tasks),
+        "seed": seed, "resamples": resamples,
+        "precision_test": "McNemar on jointly flagged tasks only. Delta and CI use both full paired ratios.",
+        "diagnostics": "Failure categories use runner messages and do not override logged benchmark flags.",
+        "groups": groups,
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "analysis.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    with (out / "failure_modes.csv").open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["scope", "language", "repo", "condition", "n_tasks", *FAILURE_MODES])
+        for g in groups:
+            for c, s in g["conditions"].items():
+                writer.writerow([g["scope"], g["language"], g["repo"], c, s["n_tasks"],
+                                 *(s["failure_modes"][name] for name in FAILURE_MODES)])
+    _paper_tables(out, groups, resamples)
+    if not skip_plots:
+        if __package__:
+            from .paper_figures import plot_results
+        else:
+            from paper_figures import plot_results
+        plot_results(groups[0]["conditions"], out)
+    return report
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Analyze BlindSpec benchmark logs and generate paper artifacts.")
+    parser.add_argument("--input", type=Path, help="Merged run containing summary.csv and logs/merged/all_records.jsonl.")
+    parser.add_argument("--seed", type=int, default=42, help="Paired bootstrap RNG seed.")
     parser.add_argument("--logs-dir", type=Path, default=Path("bench/logs/tasks"), help="Directory of per-task *.jsonl logs.")
-    parser.add_argument("--out-dir", type=Path, default=Path("paper"), help="Output directory for stats, CSV, LaTeX, and plots.")
+    parser.add_argument("--out-dir", "--out", type=Path, help="Output directory (paper/generated for merged runs, paper otherwise).")
     parser.add_argument("--mode", default="live", help="Record mode filter (default: 'live'; pass '' for all modes).")
     parser.add_argument("--audit-seed", type=int, default=42, help="RNG seed for blinded audit CSV shuffling.")
     parser.add_argument("--audit-size", type=int, default=0, help="Max rows in audit_sample.csv (0 = include all judged failing tests).")
@@ -1396,8 +1713,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.out_dir is None:
+        args.out_dir = Path("paper/generated" if args.input else "paper")
     mode = args.mode or None
     try:
+        if args.input:
+            report = analyze_merged(args.input, args.out_dir, seed=args.seed, skip_plots=args.skip_plots)
+            print(f"Analyzed {report['n_tasks']} tasks in {len(report['groups'])} groups -> {args.out_dir}")
+            return 0
         bundle = analyze(
             logs_dir=args.logs_dir,
             out_dir=args.out_dir,

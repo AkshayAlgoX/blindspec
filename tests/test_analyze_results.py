@@ -308,5 +308,143 @@ class AnalyzeResultsTests(unittest.TestCase):
                 self.assertTrue(png_bytes.startswith(b"\x89PNG"))
 
 
+class MergedAnalysisTests(unittest.TestCase):
+    def test_corrected_and_exact_mcnemar(self):
+        test = ar._mcnemar([(True, False)] * 6 + [(False, True), (False, False)])
+        self.assertEqual((test["n"], test["a_only"], test["b_only"]), (8, 6, 1))
+        self.assertAlmostEqual(test["p_exact"], 0.125)
+        self.assertAlmostEqual(test["chi2_cc"], 16 / 7)
+        self.assertAlmostEqual(test["p_cc"], 0.1305700181)
+        tied = ar._mcnemar([(True, False), (False, True)])
+        self.assertEqual((tied["p_exact"], tied["p_cc"]), (1, 1))
+        self.assertEqual(ar._mcnemar([(True, True)])["p_exact"], 1)
+        self.assertIsNone(ar._mcnemar([])["p_exact"])
+
+    def test_paired_bootstrap_and_precision_denominators(self):
+        # A flags tasks 1 and 2. B flags only task 1. Task 3 is not a pair.
+        tasks = {
+            "1": {"C1": _make_record("1", "p", "C1", buggy_status="fail"),
+                  "C2": _make_record("1", "p", "C2", fixed_status="fail")},
+            "2": {"C1": _make_record("2", "p", "C1", fixed_status="fail"),
+                  "C2": _make_record("2", "p", "C2")},
+            "3": {"C1": _make_record("3", "p", "C1", eval_status="error"),
+                  "C2": _make_record("3", "p", "C2", buggy_status="fail")},
+            "4": {"C2": _make_record("4", "p", "C2")},
+        }
+        pair = ar.paired_comparison(tasks, "C1", "C2")
+        self.assertEqual(pair, ar.paired_comparison(dict(reversed(tasks.items())), "C1", "C2"))
+        self.assertEqual(pair["n_paired"], 2)
+        self.assertEqual(pair["f2p"]["valid_resamples"], 10_000)
+        self.assertEqual(pair["f2p"]["ci95"], [-1, 0])
+        self.assertEqual(pair["p2f"]["ci95"], [-1, 1])
+        prec = pair["precision"]
+        self.assertEqual(prec["delta_b_minus_a"], -0.5)
+        self.assertEqual(prec["ci95"], [-1, -0.5])
+        self.assertTrue(7000 < prec["valid_resamples"] < 8000)
+        self.assertEqual(prec["mcnemar"]["n"], 1)
+        self.assertEqual(prec["mcnemar"]["a_only"], 1)
+        missing = ar.paired_comparison(tasks, "C1", "C3")
+        self.assertEqual(missing["n_paired"], 0)
+        self.assertIsNone(missing["p2f"]["delta_b_minus_a"])
+        identical = ar.paired_comparison(tasks, "C1", "C1", resamples=500)
+        for metric in ar.METRICS:
+            self.assertEqual(identical[metric]["ci95"], [0, 0])
+
+    def test_diagnostic_precedence(self):
+        cases = [
+            ({"error": "LLM HTTP 429", "test_syntax_ok": False}, "quota_429"),
+            ({"error": "C1 did not complete cleanly; skipping C4_c1 filter."}, "parent_skipped"),
+            ({"error": "ModuleNotFoundError: no module named foo"}, "sandbox_import_crash"),
+            ({"error": "SyntaxError: invalid syntax"}, "syntax_error"),
+            ({"error": "unknown API failure"}, "other"),
+        ]
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                self.assertEqual(ar.failure_mode(dict(eval_status="error", **fields)), expected)
+        fp = _make_record("1", "p", "C1", fixed_status="fail")
+        self.assertEqual(ar.failure_mode(fp), "false_positive_p2f")
+        self.assertEqual(ar.failure_mode(dict(fp, fixed_out="Error: Failed to resolve import 'x'")),
+                         "sandbox_import_crash")
+        self.assertEqual(ar.failure_mode(dict(fp, fixed_out="Error: Failed to parse source for import analysis")),
+                         "syntax_error")
+        catch = _make_record("1", "p", "C2", buggy_status="fail", buggy_out="OperationalError: SQL syntax error")
+        self.assertEqual(ar.failure_mode(catch), "true_f2p")
+        self.assertEqual(ar.failure_mode(_make_record("1", "p", "C3")), "pass_both")
+
+    def _merged_fixture(self, root):
+        folder = root / "logs/merged"
+        folder.mkdir(parents=True)
+        with (folder / "all_records.jsonl").open("w", encoding="utf-8") as fh:
+            for i, lang in enumerate(("python", "typescript")):
+                for cond in ar.ALL_CONDITIONS:
+                    rec = _make_record(str(i), "foo/a_b&c" if not i else "foo/bar", cond,
+                                       language=lang, buggy_status="fail",
+                                       eval_status="error" if i else "ok",
+                                       error="HTTP 429" if i else "")
+                    rec["token_cost_usd"] = 0.003 if i else 0.001
+                    fh.write(json.dumps(rec) + "\n")
+        with (root / "summary.csv").open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["scope", "language", "repo", "condition", "n_tasks", "n_evaluated",
+                             "f2p_rate", "p2f_rate", "precision", "avg_token_cost_usd"])
+            for cond in ar.ALL_CONDITIONS:
+                writer.writerow(["combined", "all", "all", cond + "_label", 2, 1, 1, 0, 1, 0.002])
+
+    def test_merged_cli_tables_and_fallback_charts(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, out = Path(tmp), Path(tmp) / "paper"
+            self._merged_fixture(root)
+            with patch.dict(sys.modules, {"matplotlib.figure": None, "scipy.stats": None}):
+                self.assertEqual(ar.main(["--input", tmp, "--out", str(out)]), 0)
+            report = json.loads((out / "analysis.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["resamples"], 10_000)
+            combined, py, ts, repo1, repo2 = report["groups"]
+            self.assertEqual([py["language"], ts["language"]], ["python", "typescript"])
+            self.assertEqual({repo1["repo"], repo2["repo"]}, {"foo/a_b&c", "foo/bar"})
+            self.assertEqual(combined["conditions"]["C1"]["avg_token_cost_usd"], 0.002)
+            self.assertIsNone(ts["conditions"]["C1"]["precision"])
+            self.assertEqual(ts["comparisons"][0]["precision"]["ci95"], [None, None])
+            self.assertEqual([(c["a"], c["b"]) for c in combined["comparisons"]], list(ar.PAPER_PAIRS))
+            self.assertEqual(len(combined["comparisons"]), 6)
+            with (out / "failure_modes.csv").open(encoding="utf-8", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(len(rows), 30)
+            self.assertEqual(rows[0]["quota_429"], "1")
+            for r in rows:
+                self.assertEqual(sum(int(r[k]) for k in ar.FAILURE_MODES), int(r["n_tasks"]))
+            for stem in ("main_2x3", "repo_breakdown", "significance"):
+                tex = (out / f"{stem}_table.tex").read_text(encoding="utf-8")
+                self.assertIn(r"\begin{tabular}", tex)
+                self.assertIn(r"\end{table*}", tex)
+                self.assertEqual(tex.count("{"), tex.count("}"))
+                if stem == "repo_breakdown":
+                    self.assertIn(r"foo/a\_b\&c", tex)
+            for stem in ("precision_f2p_pareto", "cost_vs_precision"):
+                pdf = (out / f"{stem}.pdf").read_bytes()
+                self.assertTrue(pdf.startswith(b"%PDF-") and pdf.endswith(b"%%EOF\n"))
+                self.assertTrue((out / f"{stem}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_rejects_stale_summary_and_duplicate_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._merged_fixture(root)
+            summary = root / "summary.csv"
+            summary.write_text(summary.read_text().replace("C1_label,2,", "C1_label,3,"))
+            with self.assertRaisesRegex(ValueError, "summary.csv mismatch"):
+                ar.analyze_merged(root, root / "out", resamples=10)
+            path = root / "logs/merged/all_records.jsonl"
+            path.write_text(path.read_text() * 2)
+            with self.assertRaisesRegex(ValueError, "duplicate condition"):
+                ar.analyze_merged(root, root / "out", resamples=10)
+
+    def test_pareto_frontier(self):
+        from bench.paper_figures import frontier
+
+        points = {"a": (1, 5), "b": (2, 5), "c": (2, 4), "d": (3, 3), "e": (3, 3)}
+        self.assertEqual(frontier(points), [(2, 5), (3, 3)])
+
+
 if __name__ == "__main__":
     unittest.main()
