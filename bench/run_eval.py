@@ -63,20 +63,15 @@ from masking import (  # noqa: E402
     validate_verified_failure,
     verify_spec_quote,
 )
+from constants import (  # noqa: E402
+    ALL_CONDITIONS,
+    C4_CONDITIONS,
+    C4_PARENT,
+    CONDITION_ALIASES,
+    CONDITION_LABELS,
+    SUMMARY_COLUMNS,
+)
 from sandbox_runner import DEFAULT_CACHE_DIR, read_files_from_cache  # noqa: E402
-
-ALL_CONDITIONS = ("C1", "C2", "C3", "C4_c1", "C4_unit", "C4_prop")
-CONDITION_ALIASES = {"C4": "C4_prop"}
-CONDITION_LABELS = {
-    "C1": "C1_code_aware",
-    "C2": "C2_blind_unit",
-    "C3": "C3_blind_unit_property",
-    "C4_c1": "C4_c1_code_aware_spec_ambiguity_filter",
-    "C4_unit": "C4_unit_c2_spec_ambiguity_filter",
-    "C4_prop": "C4_prop_c3_spec_ambiguity_filter",
-}
-C4_PARENT = {"C4_c1": "C1", "C4_unit": "C2", "C4_prop": "C3"}
-C4_CONDITIONS = tuple(C4_PARENT.keys())
 
 DEFAULT_PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "gpt-4o": (2.50, 10.00),
@@ -84,25 +79,6 @@ DEFAULT_PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "claude-3-5-sonnet-20241022": (3.00, 15.00),
     "claude-sonnet-4-20250514": (3.00, 15.00),
 }
-
-SUMMARY_COLUMNS = [
-    "condition",
-    "mode",
-    "model",
-    "n_tasks",
-    "n_evaluated",
-    "f2p_rate",
-    "p2f_rate",
-    "precision",
-    "avg_runtime_s",
-    "total_prompt_tokens",
-    "total_completion_tokens",
-    "avg_estimated_prompt_tokens",
-    "avg_token_cost_usd",
-    "total_token_cost_usd",
-    "schema_valid_rate",
-    "leak_check_pass_rate",
-]
 
 CODE_FENCE_RE = re.compile(r"```(?:python|py|typescript|ts|tsx|json)?\s*\n(.*?)```", re.DOTALL)
 _PYTEST_FAIL_LINE_RE = re.compile(

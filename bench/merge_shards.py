@@ -25,11 +25,15 @@ BENCH_DIR = Path(__file__).resolve().parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
-from run_eval import ALL_CONDITIONS, CONDITION_LABELS, SUMMARY_COLUMNS  # noqa: E402
+from constants import (  # noqa: E402
+    ALL_CONDITIONS,
+    CONDITION_LABELS,
+    LANGUAGE_ORDER as _LANGUAGE_ORDER,
+    SUMMARY_COLUMNS,
+)
 
 MERGED_SUMMARY_COLUMNS = ["scope", "language", "repo", *SUMMARY_COLUMNS]
 _CONDITION_ORDER = {cond: idx for idx, cond in enumerate(ALL_CONDITIONS)}
-_LANGUAGE_ORDER = ("python", "typescript")
 
 
 def discover_jsonl_files(

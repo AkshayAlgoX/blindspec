@@ -558,3 +558,75 @@ def test_benchmark_matrix_workflow_yaml_sanity() -> None:
         for step in job.get("steps", []):
             if "run" in step:
                 assert "${{ secrets." not in step["run"]
+
+
+def test_merge_shards_runs_without_third_party_imports(tmp_path: Path) -> None:
+    """bench/merge_shards.py must import and execute with stdlib only (no tree_sitter/SDKs)."""
+    shard_dir = tmp_path / "shard_0"
+    shard_dir.mkdir()
+    sample_log = shard_dir / "task.jsonl"
+    sample_log.write_text(
+        json.dumps(
+            {
+                "instance_id": "acme__demo-1",
+                "repo": "acme/demo",
+                "language": "python",
+                "condition": "C4_prop",
+                "mode": "live",
+                "model": "gemini-3.5-flash-lite",
+                "eval_status": "ok",
+                "f2p_catch": True,
+                "p2f_false_positive": False,
+                "runtime_s": 1.25,
+                "prompt_tokens": 100,
+                "completion_tokens": 25,
+                "estimated_prompt_tokens": 90,
+                "token_cost_usd": 0.0,
+                "schema_valid": True,
+                "leak_check_passed": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_logs = tmp_path / "merged"
+    out_csv = tmp_path / "summary.csv"
+    merge_script = REPO_ROOT / "bench" / "merge_shards.py"
+
+    probe = (
+        "import importlib.abc, sys\n"
+        "BLOCKED = {'tree_sitter', 'tree_sitter_python', 'tree_sitter_typescript', "
+        "'google', 'openai', 'anthropic', 'hypothesis', 'datasets', 'pytest'}\n"
+        "class Blocker(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname.split('.')[0] in BLOCKED:\n"
+        "            raise ModuleNotFoundError(f'blocked {fullname}', name=fullname)\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Blocker())\n"
+        "for mod in list(sys.modules):\n"
+        "    if mod.split('.')[0] in BLOCKED:\n"
+        "        sys.modules.pop(mod, None)\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'bench')!r})\n"
+        "import merge_shards\n"
+        f"rc = merge_shards.main(['--inputs', {str(shard_dir)!r}, "
+        f"'--output-log-dir', {str(out_logs)!r}, '--summary-csv', {str(out_csv)!r}])\n"
+        "assert rc == 0\n"
+        "assert 'run_eval' not in sys.modules\n"
+        "for mod in sys.modules:\n"
+        "    assert mod.split('.')[0] not in BLOCKED, f'unexpected import: {mod}'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert out_csv.is_file()
+    rows = list(csv.DictReader(out_csv.read_text(encoding="utf-8").splitlines()))
+    combined = [r for r in rows if r["scope"] == "combined"]
+    assert len(combined) == 1
+    assert combined[0]["condition"] == "C4_prop_c3_spec_ambiguity_filter"
+    assert combined[0]["f2p_rate"] == "1.0000"
+    assert combined[0]["precision"] == "1.0000"
