@@ -950,3 +950,45 @@ def test_parametrized_did_not_raise_includes_case_in_counterexample(tmp_path: Pa
     ces = [r["minimal_counterexample"] for r in results]
     assert any("percent=-0.01" in ce and "DID NOT RAISE" in ce for ce in ces)
     assert any("percent=-5.0" in ce and "DID NOT RAISE" in ce for ce in ces)
+
+
+def test_mode_prompts_and_fast_check_nested_counterexample() -> None:
+    """Default mode is property (C4_prop); unit mode omits PBT libs; fast-check nested CE parses cleanly."""
+    from src.filter import extract_counterexample
+    from src.generator import build_generation_prompts
+
+    py_contract = _make_buggy_contract()
+    py_prop_sys, _ = build_generation_prompts(py_contract)
+    py_unit_sys, _ = build_generation_prompts(py_contract, mode="unit")
+    assert "Hypothesis" in py_prop_sys
+    assert "@given" in py_prop_sys
+    assert "do NOT use Hypothesis" in py_unit_sys
+
+    ts_contract = {
+        "file_path": "src/merge.ts",
+        "language": "typescript",
+        "spec_text": "Merges two arrays.",
+        "masked_source": "export function merge(a: number[], b: number[]): number[] { /* HIDDEN */ }",
+        "changed_symbols": ["merge"],
+    }
+    ts_prop_sys, _ = build_generation_prompts(ts_contract)
+    ts_unit_sys, _ = build_generation_prompts(ts_contract, mode="unit")
+    assert "* as fc" in ts_prop_sys
+    assert "await fc.assert" in ts_prop_sys
+    assert "do NOT use fast-check" in ts_unit_sys
+
+    with pytest.raises(ValueError, match="Unsupported mode"):
+        build_generation_prompts(py_contract, mode="invalid")
+
+    fc_failure = (
+        "\x1b[31mError: Property failed after 1 tests\x1b[0m\n"
+        '{ seed: -1962200885, path: "0:0:4", endOnFailure: true }\n'
+        "Counterexample: [[0,0],[2,1]]\n"
+        "Shrunk 14 time(s)\n"
+        "Caused by: AssertionError: expected [ 2, 1 ] to deeply equal [ 1, 2 ]"
+    )
+    ce = extract_counterexample(fc_failure, language="typescript")
+    assert "Counterexample: [[0,0],[2,1]]" in ce
+    assert "Shrunk 14 time(s)" in ce
+    assert "AssertionError:" in ce
+    assert "\x1b[" not in ce

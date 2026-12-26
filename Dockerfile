@@ -5,18 +5,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends git nodejs npm \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 
 WORKDIR /app
 
-COPY . /app
+COPY requirements.txt /app/requirements.txt
 
-RUN if [ -f /app/requirements.txt ]; then \
-        pip install --no-cache-dir -r /app/requirements.txt; \
-    else \
-        pip install --no-cache-dir tree-sitter tree-sitter-python tree-sitter-typescript pytest hypothesis; \
-    fi
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
+COPY . /app
 
 ENTRYPOINT ["python", "/app/src/cli.py"]

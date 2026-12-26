@@ -1,5 +1,6 @@
 name: 'BlindSpec'
-description: 'Verify pull requests against their specifications using blind property-based testing.'
+description: 'Verify pull requests against their specifications using blind property-based testing and a spec-ambiguity filter.'
+author: 'BlindSpec'
 inputs:
   github-token:
     description: 'GitHub token with pull-requests:read and issues:write permissions.'
@@ -13,6 +14,10 @@ inputs:
     description: 'Repository in owner/repo format (defaults to GITHUB_REPOSITORY).'
     required: false
     default: ''
+  mode:
+    description: 'Test generation mode: property (default, C4_prop) or unit (C4_unit). Both run the Spec-Ambiguity Filter.'
+    required: false
+    default: 'property'
   dry-run:
     description: 'Print the Markdown report to logs instead of posting a PR comment.'
     required: false
@@ -29,6 +34,7 @@ runs:
     GITHUB_TOKEN: ${{ inputs.github-token }}
     INPUT_PR_NUMBER: ${{ inputs.pr-number }}
     INPUT_REPOSITORY: ${{ inputs.repository }}
+    INPUT_MODE: ${{ inputs.mode }}
     INPUT_DRY_RUN: ${{ inputs.dry-run }}
 branding:
   icon: 'shield'

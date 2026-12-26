@@ -82,6 +82,7 @@ _last_request_slots: dict[tuple[str, str], float] = {}
 
 _TS_SUFFIXES = (".tsx", ".ts", ".mts", ".cts")
 _VALID_LANGUAGES = frozenset({"python", "typescript"})
+_VALID_MODES = frozenset({"unit", "property"})
 _VALID_VERDICTS = frozenset({"CONFIRMED_BUG", "AMBIGUOUS_SPEC", "TEST_ERROR"})
 _TS_FUNCTION_NODES = frozenset(
     {
@@ -777,40 +778,81 @@ def extract_code_block(response: str, language: str) -> str:
     return max((m.group(2).strip() for m in matches), key=len)
 
 
-def build_generation_prompts(contract: Mapping[str, Any]) -> tuple[str, str]:
+def _validate_mode(mode: str) -> str:
+    normalized = (mode or "property").strip().lower()
+    if normalized not in _VALID_MODES:
+        raise ValueError(
+            f"Unsupported mode {mode!r}. Expected one of: {sorted(_VALID_MODES)}."
+        )
+    return normalized
+
+
+def build_generation_prompts(
+    contract: Mapping[str, Any],
+    mode: str = "property",
+) -> tuple[str, str]:
     """Build (system_prompt, user_prompt) using ONLY MaskedContract fields."""
     valid = validate_masked_contract(contract)
+    resolved_mode = _validate_mode(mode)
     target_module = target_module_from_path(valid["file_path"], valid["language"])
     symbols_text = ", ".join(valid["changed_symbols"]) or "(none specified)"
 
     if valid["language"] == "python":
-        system_prompt = (
-            "You are BlindSpec, a blind specification-based test generator.\n"
-            "You see ONLY the specification and masked signatures/docstrings — never the implementation.\n"
-            "Emit a self-contained Python test file using pytest and Hypothesis.\n"
-            "Requirements:\n"
-            f"- Import changed symbols from `{target_module}`.\n"
-            "- Write explicit boundary/edge-case pytest tests (empty, zero, negative, min/max, exact boundaries).\n"
-            "- Write Hypothesis property-based tests using `@given(...)` and `@settings(max_examples=100, deadline=None)`.\n"
-            "- Assert ONLY behavior explicitly required by `spec_text` or docstrings in `masked_source`.\n"
-            "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
-            "- Name test functions clearly after the symbol under test (e.g., `test_<symbol>_...`).\n"
-            "- Return ONLY valid Python code inside a single ```python code block."
-        )
+        if resolved_mode == "property":
+            system_prompt = (
+                "You are BlindSpec, a blind specification-based test generator.\n"
+                "You see ONLY the specification and masked signatures/docstrings — never the implementation.\n"
+                "Emit a self-contained Python test file using pytest and Hypothesis.\n"
+                "Requirements:\n"
+                f"- Import changed symbols from `{target_module}`.\n"
+                "- Write explicit boundary/edge-case pytest tests (empty, zero, negative, min/max, exact boundaries).\n"
+                "- Write Hypothesis property-based tests using `@given(...)` and `@settings(max_examples=100, deadline=None)`.\n"
+                "- Assert ONLY behavior explicitly required by `spec_text` or docstrings in `masked_source`.\n"
+                "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
+                "- Name test functions clearly after the symbol under test (e.g., `test_<symbol>_...`).\n"
+                "- Return ONLY valid Python code inside a single ```python code block."
+            )
+        else:
+            system_prompt = (
+                "You are BlindSpec, a blind specification-based test generator.\n"
+                "You see ONLY the specification and masked signatures/docstrings — never the implementation.\n"
+                "Emit a self-contained Python test file using pytest unit tests only (do NOT use Hypothesis).\n"
+                "Requirements:\n"
+                f"- Import changed symbols from `{target_module}`.\n"
+                "- Write explicit boundary/edge-case pytest unit tests (empty, zero, negative, min/max, exact boundaries).\n"
+                "- Assert ONLY behavior explicitly required by `spec_text` or docstrings in `masked_source`.\n"
+                "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
+                "- Name test functions clearly after the symbol under test (e.g., `test_<symbol>_...`).\n"
+                "- Return ONLY valid Python code inside a single ```python code block."
+            )
     else:
-        system_prompt = (
-            "You are BlindSpec, a blind specification-based test generator.\n"
-            "You see ONLY the specification and masked signatures/JSDoc — never the implementation.\n"
-            "Emit a self-contained TypeScript test file using vitest and fast-check.\n"
-            "Requirements:\n"
-            "- Import `{ describe, it, expect }` from `'vitest'` and `fc` from `'fast-check'`.\n"
-            f"- Import changed symbols from `'{target_module}'`.\n"
-            "- Write explicit boundary/edge-case `it(...)` tests (empty, zero, negative, min/max, exact boundaries).\n"
-            "- Write fast-check property-based tests using `fc.assert(fc.property(...))`.\n"
-            "- Assert ONLY behavior explicitly required by `spec_text` or JSDoc in `masked_source`.\n"
-            "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
-            "- Return ONLY valid TypeScript code inside a single ```typescript code block."
-        )
+        if resolved_mode == "property":
+            system_prompt = (
+                "You are BlindSpec, a blind specification-based test generator.\n"
+                "You see ONLY the specification and masked signatures/JSDoc — never the implementation.\n"
+                "Emit a self-contained TypeScript test file using vitest and fast-check.\n"
+                "Requirements:\n"
+                "- Import `{ describe, it, expect }` from `'vitest'` and `* as fc` from `'fast-check'`.\n"
+                f"- Import changed symbols from `'{target_module}'`.\n"
+                "- Write explicit boundary/edge-case `it(...)` tests (empty, zero, negative, min/max, exact boundaries).\n"
+                "- Write fast-check property-based tests using `it('...', async () => { await fc.assert(fc.property(...)); })` (compatible with fast-check v3–v5).\n"
+                "- Assert ONLY behavior explicitly required by `spec_text` or JSDoc in `masked_source`.\n"
+                "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
+                "- Return ONLY valid TypeScript code inside a single ```typescript code block."
+            )
+        else:
+            system_prompt = (
+                "You are BlindSpec, a blind specification-based test generator.\n"
+                "You see ONLY the specification and masked signatures/JSDoc — never the implementation.\n"
+                "Emit a self-contained TypeScript test file using vitest unit tests only (do NOT use fast-check).\n"
+                "Requirements:\n"
+                "- Import `{ describe, it, expect }` from `'vitest'`.\n"
+                f"- Import changed symbols from `'{target_module}'`.\n"
+                "- Write explicit boundary/edge-case `it(...)` unit tests (empty, zero, negative, min/max, exact boundaries).\n"
+                "- Assert ONLY behavior explicitly required by `spec_text` or JSDoc in `masked_source`.\n"
+                "- Do NOT invent unspecified behavior or edge-case exceptions.\n"
+                "- Return ONLY valid TypeScript code inside a single ```typescript code block."
+            )
 
     user_prompt = (
         f"File path: {valid['file_path']}\n"
@@ -827,14 +869,21 @@ def build_repair_prompts(
     contract: Mapping[str, Any],
     previous_code: str,
     error_message: str,
+    mode: str = "property",
 ) -> tuple[str, str]:
     """Build repair prompts fixing syntax/import errors without leaking raw source."""
     valid = validate_masked_contract(contract)
-    system_prompt, contract_prompt = build_generation_prompts(valid)
+    resolved_mode = _validate_mode(mode)
+    system_prompt, contract_prompt = build_generation_prompts(valid, mode=resolved_mode)
+    coverage_desc = (
+        "boundary and property-based coverage"
+        if resolved_mode == "property"
+        else "boundary unit test coverage"
+    )
     repair_system = (
         f"{system_prompt}\n\n"
         "You are repairing a syntax or import error in the previously generated test file.\n"
-        "Fix ONLY the syntax/import error while keeping boundary and property-based coverage.\n"
+        f"Fix ONLY the syntax/import error while keeping {coverage_desc}.\n"
         f"Return ONLY the corrected {valid['language']} test file inside a single code block."
     )
     repair_user = (
@@ -1123,11 +1172,13 @@ def generate_tests_with_meta(
     max_retries: int = 2,
     python_executable: str | None = None,
     timeout: float = 15.0,
+    mode: str = "property",
 ) -> GenerationResult:
     """Generate and validate tests from a MaskedContract, repairing up to max_retries."""
     if max_retries < 0:
         raise ValueError("max_retries must be >= 0.")
 
+    resolved_mode = _validate_mode(mode)
     valid = validate_masked_contract(contract)
     target_module = target_module_from_path(valid["file_path"], valid["language"])
     invoke_llm: LLMFn = llm_fn or (
@@ -1143,9 +1194,11 @@ def generate_tests_with_meta(
 
     for attempt in range(1, total_attempts + 1):
         if attempt == 1:
-            sys_prompt, usr_prompt = build_generation_prompts(valid)
+            sys_prompt, usr_prompt = build_generation_prompts(valid, mode=resolved_mode)
         else:
-            sys_prompt, usr_prompt = build_repair_prompts(valid, last_code, last_error)
+            sys_prompt, usr_prompt = build_repair_prompts(
+                valid, last_code, last_error, mode=resolved_mode
+            )
 
         raw_response = invoke_llm(sys_prompt, usr_prompt)
         candidate = extract_code_block(raw_response, valid["language"])
@@ -1189,8 +1242,9 @@ def generate_tests(
     max_retries: int = 2,
     python_executable: str | None = None,
     timeout: float = 15.0,
+    mode: str = "property",
 ) -> str:
-    """Generate validated boundary + property-based test code from a MaskedContract."""
+    """Generate validated tests from a MaskedContract (default mode='property')."""
     result = generate_tests_with_meta(
         contract,
         llm_fn=llm_fn,
@@ -1200,5 +1254,6 @@ def generate_tests(
         max_retries=max_retries,
         python_executable=python_executable,
         timeout=timeout,
+        mode=mode,
     )
     return result.code
