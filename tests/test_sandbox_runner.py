@@ -808,3 +808,32 @@ def test_run_eval_c4_c1_reuse_upstream_keeps_judge_blind_and_filters(
     assert c4c1["precision"] == "1.0000"
     assert c4c1["schema_valid_rate"] == "1.0000"
     assert c4c1["leak_check_pass_rate"] == "1.0000"
+
+
+def test_run_eval_uses_generator_ts_prompts_for_c2_and_c3() -> None:
+    import masking as bench_masking  # type: ignore[import-not-found]
+    import run_eval  # type: ignore[import-not-found]
+
+    ts_task = {
+        "instance_id": "acme__ts-1",
+        "repo": "acme/ts",
+        "language": "typescript",
+        "problem_statement": "clamp keeps values within [min, max].",
+        "patch": "",
+    }
+    ts_mr = bench_masking.MaskResult(
+        contract={
+            "file_path": "src/clamp.ts",
+            "language": "typescript",
+            "spec_text": "clamp keeps values within [min, max].",
+            "masked_source": "export function clamp(x: number, min: number, max: number): number { /* HIDDEN */ }",
+            "changed_symbols": ["clamp"],
+        },
+        mask_mode="ast_body_mask",
+        hunk_count=1,
+    )
+    c2_sys, _ = run_eval.build_prompt_for_condition("C2", ts_task, [ts_mr])
+    c3_sys, _ = run_eval.build_prompt_for_condition("C3", ts_task, [ts_mr])
+    assert "do NOT use fast-check" in c2_sys
+    assert "* as fc" in c3_sys
+    assert "await fc.assert(fc.property(" in c3_sys

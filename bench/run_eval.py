@@ -277,35 +277,36 @@ def build_prompt_for_condition(
         )
         return system, user
 
-    if condition == "C2":
+    if condition in ("C2", "C3"):
+        mode = "unit" if condition == "C2" else "property"
+        if contracts:
+            system, gen_user = bs_generator.build_generation_prompts(contracts[0], mode=mode)
+            if len(contracts) == 1:
+                user = f"Task ID: {task['instance_id']}\n{gen_user}"
+            else:
+                user = (
+                    f"Language: {language}\n"
+                    f"Task ID: {task['instance_id']}\n\n"
+                    f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
+                    f"Return ONLY a single runnable {language} test file inside a fenced code block."
+                )
+            return system, user
+        framework = "pytest" if language == "python" else "vitest/jest"
+        pbt_note = (
+            "unit tests ONLY; no property-based libraries"
+            if mode == "unit"
+            else ("Hypothesis (@given, strategies)" if language == "python" else "fast-check (import * as fc, await fc.assert(fc.property(...)))")
+        )
         system = (
             "You are a specification-based (blind) testing engineer. You do NOT have access "
             "to implementation bodies. Using ONLY the MaskedContract JSON below, write "
-            "focused unit tests verifying the specification."
+            f"tests ({pbt_note}) verifying the specification."
         )
-        framework = "pytest" if language == "python" else "vitest/jest"
         user = (
-            f"Language: {language} ({framework} unit tests ONLY; no property-based libraries)\n"
+            f"Language: {language} ({framework})\n"
             f"Task ID: {task['instance_id']}\n\n"
             f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
             "Return ONLY a single runnable test file inside a fenced code block."
-        )
-        return system, user
-
-    if condition == "C3":
-        pbt_lib = "Hypothesis (@given, strategies)" if language == "python" else "fast-check (fc.assert, fc.property)"
-        framework = "pytest" if language == "python" else "vitest/jest"
-        system = (
-            "You are a specification-based (blind) testing engineer. You do NOT have access "
-            "to implementation bodies. Using ONLY the MaskedContract JSON below, write BOTH "
-            f"unit tests AND property-based tests using {pbt_lib}."
-        )
-        user = (
-            f"Language: {language} ({framework} + {pbt_lib})\n"
-            f"Task ID: {task['instance_id']}\n\n"
-            f"## MaskedContract JSON\n```json\n{json.dumps(contracts, indent=2)}\n```\n\n"
-            "Return ONLY a single runnable test file combining unit and property-based tests "
-            "inside a fenced code block."
         )
         return system, user
 
@@ -776,7 +777,10 @@ def _generate_with_repair(
         safe_err = combined_err[:2000]
         if condition in ("C2", "C3") and contracts:
             cur_sys, cur_user = bs_generator.build_repair_prompts(
-                contracts[0], test_code, safe_err
+                contracts[0],
+                test_code,
+                safe_err,
+                mode="unit" if condition == "C2" else "property",
             )
         else:
             cur_sys = (
