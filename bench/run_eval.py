@@ -64,16 +64,18 @@ from masking import (  # noqa: E402
 )
 from sandbox_runner import DEFAULT_CACHE_DIR, read_files_from_cache  # noqa: E402
 
-ALL_CONDITIONS = ("C1", "C2", "C3", "C4_unit", "C4_prop")
+ALL_CONDITIONS = ("C1", "C2", "C3", "C4_c1", "C4_unit", "C4_prop")
 CONDITION_ALIASES = {"C4": "C4_prop"}
 CONDITION_LABELS = {
     "C1": "C1_code_aware",
     "C2": "C2_blind_unit",
     "C3": "C3_blind_unit_property",
+    "C4_c1": "C4_c1_code_aware_spec_ambiguity_filter",
     "C4_unit": "C4_unit_c2_spec_ambiguity_filter",
     "C4_prop": "C4_prop_c3_spec_ambiguity_filter",
 }
-C4_PARENT = {"C4_unit": "C2", "C4_prop": "C3"}
+C4_PARENT = {"C4_c1": "C1", "C4_unit": "C2", "C4_prop": "C3"}
+C4_CONDITIONS = tuple(C4_PARENT.keys())
 
 DEFAULT_PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "gpt-4o": (2.50, 10.00),
@@ -275,7 +277,7 @@ def build_prompt_for_condition(
         )
         return system, user
 
-    if condition in ("C4_unit", "C4_prop"):
+    if condition in C4_CONDITIONS:
         masked_joined = "\n\n".join(c.get("masked_source", "") for c in contracts)
         system, user = bs_filter.build_judge_prompts(
             spec_text,
@@ -776,7 +778,7 @@ def load_upstream_state(
     *,
     mode: str = "live",
 ) -> tuple[dict[str, Any] | None, str]:
-    """Load persisted upstream parent state (C2 for C4_unit, C3 for C4_prop) from JSONL logs.
+    """Load persisted upstream parent state (C1 for C4_c1, C2 for C4_unit, C3 for C4_prop) from JSONL logs.
 
     Returns (state_dict_or_None, error_reason).
     """
@@ -975,8 +977,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--conditions",
         type=str,
-        default="C1,C2,C3,C4_unit,C4_prop",
-        help="Comma-separated conditions to evaluate (default: C1,C2,C3,C4_unit,C4_prop).",
+        default="C1,C2,C3,C4_c1,C4_unit,C4_prop",
+        help="Comma-separated conditions to evaluate (default: C1,C2,C3,C4_c1,C4_unit,C4_prop).",
     )
     parser.add_argument(
         "--model",
@@ -1069,7 +1071,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--reuse-upstream",
         action="store_true",
         help=(
-            "Reuse existing live C2/C3 records from --log-dir when running C4_unit/C4_prop "
+            "Reuse existing live C1/C2/C3 records from --log-dir when running C4_c1/C4_unit/C4_prop "
             "without re-calling the LLM for C1/C2/C3, preserving other conditions in summary.csv."
         ),
     )
@@ -1194,11 +1196,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         is_tsx = any(c["file_path"].endswith(".tsx") for c in contracts)
 
-        # Store C2 and C3 artifacts for paired C4_unit / C4_prop ablations.
+        # Store C1, C2, and C3 artifacts for paired C4_c1 / C4_unit / C4_prop ablations.
         parent_states: dict[str, dict[str, Any]] = {}
 
         for cond in conditions:
-            # In live resume mode, still run parent (C2/C3) if its paired C4 ablation is incomplete.
+            # In live resume mode, still run parent (C1/C2/C3) if its paired C4 ablation is incomplete.
             skip_for_resume = args.resume and (iid, cond) in completed
             if skip_for_resume:
                 for c4_cond, p_cond in C4_PARENT.items():
@@ -1209,7 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
 
             t0 = time.perf_counter()
-            is_blind = cond in ("C2", "C3", "C4_unit", "C4_prop")
+            is_blind = cond in ("C2", "C3", *C4_CONDITIONS)
             parent_cond = C4_PARENT.get(cond)
             upstream_err = ""
             if parent_cond:
@@ -1234,7 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
             est_prompt_tokens = estimate_tokens(full_prompt)
             # For C4 judge prompts, audit only the contract/spec/context inputs —
             # never flag lines from the model's own blind-generated test as test_patch leaks.
-            if cond in ("C4_unit", "C4_prop"):
+            if cond in C4_CONDITIONS:
                 masked_joined_audit = "\n\n".join(c.get("masked_source", "") for c in contracts)
                 audit_prompt = sys_prompt + "\n\n" + spec_text + "\n\n" + masked_joined_audit
                 leak_ok, leak_findings = audit_prompt_leakage(
@@ -1275,13 +1277,13 @@ def main(argv: list[str] | None = None) -> int:
                 if cond in ("C1", "C2", "C3"):
                     test_code = build_dry_run_stub_test(cond, task, primary_symbol)
                     test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
-                    if cond in ("C2", "C3"):
+                    if cond in ("C1", "C2", "C3"):
                         parent_states[cond] = {
                             "test_code": test_code,
                             "failure_summary": "DRY_RUN_NO_EXECUTION",
                             "est_prompt_tokens": est_prompt_tokens,
                         }
-                else:  # C4_unit / C4_prop paired dry-run check of VerifiedFailure schema + quote check
+                else:  # C4_c1 / C4_unit / C4_prop paired dry-run check of VerifiedFailure schema + quote check
                     test_code = p_state.get("test_code", "")
                     test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
                     est_prompt_tokens += int(p_state.get("est_prompt_tokens", 0))
@@ -1336,7 +1338,7 @@ def main(argv: list[str] | None = None) -> int:
                             buggy_out_saved = buggy_out[:8000]
                             fixed_out_saved = fixed_out[:8000]
                             f2p_catch, p2f_fp = compute_f2p_p2f(buggy_status, fixed_status)
-                            if cond in ("C2", "C3"):
+                            if cond in ("C1", "C2", "C3"):
                                 parent_states[cond] = {
                                     "test_code": test_code,
                                     "buggy_status": buggy_status,
@@ -1350,7 +1352,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "completion_tokens": completion_tokens,
                                     "est_prompt_tokens": est_prompt_tokens,
                                 }
-                    else:  # C4_unit / C4_prop: per-test Spec-Ambiguity Filter + filtered re-execution
+                    else:  # C4_c1 / C4_unit / C4_prop: per-test Spec-Ambiguity Filter + filtered re-execution
                         test_code = p_state.get("test_code", "")
                         test_syntax_ok = check_generated_syntax(test_code, lang, is_tsx=is_tsx)
                         prompt_tokens = int(p_state.get("prompt_tokens", 0))

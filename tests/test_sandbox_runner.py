@@ -667,3 +667,144 @@ def test_run_eval_reuse_upstream_loads_c2_and_runs_only_c4_unit(
     legacy_c4u = next(r for r in legacy_records if r["condition"] == "C4_unit")
     assert legacy_c4u["eval_status"] == "error"
     assert "test_code/buggy_out" in legacy_c4u["error"]
+
+
+def test_run_eval_c4_c1_reuse_upstream_keeps_judge_blind_and_filters(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import csv
+    import run_eval  # type: ignore[import-not-found]
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    secret_body = "secret_internal_impl_token_xyz = 999"
+    task_row = {
+        "instance_id": "acme__c1filter-1",
+        "repo": "acme/c1filter",
+        "language": "python",
+        "base_commit": "deadbeef",
+        "source_files": ["pkg/calc.py"],
+        "problem_statement": "add(a, b) must return a + b.",
+        "patch": (
+            "diff --git a/pkg/calc.py b/pkg/calc.py\n"
+            "--- a/pkg/calc.py\n"
+            "+++ b/pkg/calc.py\n"
+            "@@ -1,3 +1,2 @@\n"
+            f"-    {secret_body}\n"
+            "-    return a + b + 1\n"
+            "+    return a + b\n"
+        ),
+        "test_patch": "",
+        "fail_to_pass": [],
+    }
+    full_buggy_src = f"def add(a: int, b: int) -> int:\n    {secret_body}\n    return a + b + 1\n"
+    (data_dir / "python_slice.jsonl").write_text(json.dumps(task_row) + "\n", encoding="utf-8")
+
+    c1_code = (
+        "from pkg.calc import add\n\n"
+        "def test_add_real():\n"
+        "    assert add(2, 3) == 5\n\n"
+        "def test_add_overfit():\n"
+        "    assert add(2, 3) == 777\n"
+    )
+    c1_buggy_out = (
+        "=== FAILURES ===\n"
+        "___ test_add_real ___\nE   AssertionError: assert 6 == 5\n"
+        "___ test_add_overfit ___\nE   AssertionError: assert 6 == 777\n"
+        "FAILED generated.py::test_add_real - AssertionError\n"
+        "FAILED generated.py::test_add_overfit - AssertionError\n"
+    )
+    log_dir = tmp_path / "logs"
+    tasks_dir = log_dir / "tasks"
+    tasks_dir.mkdir(parents=True)
+    (tasks_dir / "acme__c1filter-1.jsonl").write_text(
+        json.dumps(
+            {
+                "instance_id": "acme__c1filter-1",
+                "condition": "C1",
+                "condition_label": "C1_code_aware",
+                "mode": "live",
+                "eval_status": "ok",
+                "buggy_status": "fail",
+                "fixed_status": "fail",
+                "f2p_catch": False,
+                "p2f_false_positive": True,
+                "prompt_tokens": 200,
+                "completion_tokens": 40,
+                "estimated_prompt_tokens": 200,
+                "schema_valid": True,
+                "leak_check_passed": True,
+                "test_syntax_ok": True,
+                "test_code": c1_code,
+                "buggy_out": c1_buggy_out,
+                "fixed_out": c1_buggy_out,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    judge_prompts: list[str] = []
+
+    def fake_llm(provider, api_base, model, sys_p, usr_p):
+        assert "Spec-Ambiguity Judge" in sys_p, "Must NOT re-call C1 generator!"
+        # Judge MUST stay blind to raw implementation body even when filtering C1!
+        assert secret_body not in usr_p
+        assert "return a + b + 1" not in usr_p
+        judge_prompts.append(usr_p)
+        return (
+            json.dumps(
+                [
+                    {
+                        "id": 0,
+                        "verdict": "CONFIRMED_BUG",
+                        "spec_quote": "add(a, b) must return a + b.",
+                    },
+                    {
+                        "id": 1,
+                        "verdict": "AMBIGUOUS_SPEC",
+                        "spec_quote": "",
+                    },
+                ]
+            ),
+            25,
+            10,
+        )
+
+    def fake_sandbox(_cmd, _task, code, side):
+        assert "test_add_real" in code and "test_add_overfit" not in code
+        return ("fail", "FAILED generated.py::test_add_real") if side == "buggy" else ("pass", "")
+
+    out_csv = tmp_path / "summary.csv"
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
+    monkeypatch.setattr(run_eval, "call_llm", fake_llm)
+    monkeypatch.setattr(run_eval, "run_sandbox_check", fake_sandbox)
+    monkeypatch.setattr(run_eval, "read_files_from_cache", lambda *a, **kw: {"pkg/calc.py": full_buggy_src})
+
+    rc = run_eval.main(
+        [
+            "--provider", "gemini",
+            "--model", "gemini-3.5-flash-lite",
+            "--languages", "python",
+            "--conditions", "C4_c1",
+            "--reuse-upstream",
+            "--data-dir", str(data_dir),
+            "--log-dir", str(log_dir),
+            "--summary-csv", str(out_csv),
+            "--sandbox-cmd", "unused",
+        ]
+    )
+    assert rc == 0
+    assert len(judge_prompts) == 1
+
+    with out_csv.open("r", encoding="utf-8") as fh:
+        rows = {r["condition"]: r for r in csv.DictReader(fh)}
+    assert "C1_code_aware" in rows
+    assert "C4_c1_code_aware_spec_ambiguity_filter" in rows
+    c4c1 = rows["C4_c1_code_aware_spec_ambiguity_filter"]
+    assert c4c1["n_evaluated"] == "1"
+    assert c4c1["f2p_rate"] == "1.0000"
+    assert c4c1["p2f_rate"] == "0.0000"
+    assert c4c1["precision"] == "1.0000"
+    assert c4c1["schema_valid_rate"] == "1.0000"
+    assert c4c1["leak_check_pass_rate"] == "1.0000"
