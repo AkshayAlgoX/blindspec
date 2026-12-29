@@ -380,20 +380,18 @@ def _is_quota_exhausted_429(exc: _RetryableHTTPError) -> bool:
         return False
     detail = (exc.detail or "").lower()
     rpm_markers = ("per minute", "perminute", "requests per minute", "rpm")
+    daily_or_zero_markers = ("per day", "perday", "per_day", "limit: 0", "limit:0")
     hard_quota_markers = (
         "exceeded your current quota",
         "insufficient_quota",
-        "per day",
-        "perday",
-        "per_day",
-        "limit: 0",
-        "limit:0",
         "billing",
     )
-    if any(marker in detail for marker in hard_quota_markers):
+    if any(marker in detail for marker in daily_or_zero_markers):
         return True
     if any(marker in detail for marker in rpm_markers):
         return False
+    if any(marker in detail for marker in hard_quota_markers):
+        return True
     return "resource_exhausted" in detail or "quota exceeded" in detail
 
 
@@ -583,7 +581,7 @@ def _post_json(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        detail = exc.read().decode("utf-8", errors="replace")[:1200]
         if exc.code in RETRYABLE_HTTP_CODES:
             retry_after = _parse_retry_after(getattr(exc, "headers", None))
             raise _RetryableHTTPError(exc.code, detail, retry_after=retry_after) from exc

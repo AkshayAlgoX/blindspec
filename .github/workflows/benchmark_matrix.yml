@@ -24,10 +24,11 @@ on:
         type: string
         default: ""
       num_shards:
-        description: "Parallel shards per language (5 => 10 jobs total, 10 => 20 jobs total)"
+        description: "Parallel shards per language (1 => serial free-tier safe, 5 => 10 jobs total)"
         type: choice
         default: "5"
         options:
+          - "1"
           - "5"
           - "10"
       languages:
