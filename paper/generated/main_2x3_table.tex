@@ -1,0 +1,35 @@
+% Requires booktabs and graphicx.
+\begin{table*}[t]
+\centering\small
+\caption{Generator and filter results. Token means use evaluated tasks. Costs include errors and zero-cost skips.}\label{tab:blindspec-main-2x3}
+\setlength{\tabcolsep}{6pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+Group & Condition & Eval./total & Hits & FP & F2P (\%) & P2F (\%) & Prec. (\%) & Tokens & USD/1k \\
+\midrule
+Combined & C1 & 93/100 & 33 & 43 & 35.5 & 46.2 & 43.4 & 19,246 & 6.517 \\
+Combined & C2 & 96/100 & 18 & 41 & 18.8 & 42.7 & 30.5 & 8,478 & 3.279 \\
+Combined & C3 & 95/100 & 14 & 47 & 14.7 & 49.5 & 23.0 & 9,052 & 4.231 \\
+Combined & C4\_c1 & 93/100 & 21 & 15 & 22.6 & 16.1 & 58.3 & 25,694 & 8.041 \\
+Combined & C4\_unit & 96/100 & 14 & 6 & 14.6 & 6.2 & 70.0 & 13,658 & 4.663 \\
+Combined & C4\_prop & 95/100 & 9 & 10 & 9.5 & 10.5 & 47.4 & 12,997 & 4.772 \\
+\midrule
+Python & C1 & 48/50 & 20 & 23 & 41.7 & 47.9 & 46.5 & 27,757 & 9.088 \\
+Python & C2 & 49/50 & 17 & 18 & 34.7 & 36.7 & 48.6 & 11,920 & 4.261 \\
+Python & C3 & 48/50 & 11 & 19 & 22.9 & 39.6 & 36.7 & 13,033 & 5.822 \\
+Python & C4\_c1 & 48/50 & 11 & 10 & 22.9 & 20.8 & 52.4 & 37,147 & 11.650 \\
+Python & C4\_unit & 49/50 & 13 & 4 & 26.5 & 8.2 & 76.5 & 20,219 & 6.710 \\
+Python & C4\_prop & 48/50 & 7 & 5 & 14.6 & 10.4 & 58.3 & 17,499 & 6.166 \\
+\midrule
+TypeScript & C1 & 45/50 & 13 & 20 & 28.9 & 44.4 & 39.4 & 10,168 & 3.947 \\
+TypeScript & C2 & 47/50 & 1 & 23 & 2.1 & 48.9 & 4.2 & 4,889 & 2.297 \\
+TypeScript & C3 & 47/50 & 3 & 28 & 6.4 & 59.6 & 9.7 & 4,987 & 2.639 \\
+TypeScript & C4\_c1 & 45/50 & 10 & 5 & 22.2 & 11.1 & 66.7 & 13,477 & 4.432 \\
+TypeScript & C4\_unit & 47/50 & 1 & 2 & 2.1 & 4.3 & 33.3 & 6,818 & 2.617 \\
+TypeScript & C4\_prop & 47/50 & 2 & 5 & 4.3 & 10.6 & 28.6 & 8,399 & 3.379 \\
+\bottomrule
+\end{tabular}%
+}\par\smallskip
+\begin{minipage}{\linewidth}\footnotesize C1 uses code, C2 uses blind unit tests and C3 adds properties. C4\_c1, C4\_unit and C4\_prop filter C1, C2 and C3 respectively. Hits and FP count F2P and P2F. Precision is hits/(hits + FP). USD/1k scales mean logged cost per assigned task by 1,000. C4 includes parent and judge usage when evaluated. A skipped child logs zero and the failed parent retains its own cost.\end{minipage}
+\end{table*}

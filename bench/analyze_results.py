@@ -813,7 +813,7 @@ def plot_2x3_ablation(
     if not active_gens:
         return []
 
-    fig, axes = plt.subplots(1, 3, figsize=(11.6, 4.15), constrained_layout=True)
+    fig, axes = plt.subplots(1, 3, figsize=(10.6, 3.25), constrained_layout=True)
     panels = [
         ("f2p_rate", "f2p_ci95", "f2p_catch", "(a) Bug Catch Rate (F2P) ↑"),
         ("p2f_rate", "p2f_ci95", "p2f_false_positive", "(b) False-Positive Rate (P2F) ↓"),
@@ -821,9 +821,9 @@ def plot_2x3_ablation(
     ]
 
     x = np.arange(len(active_gens))
-    width = 0.34
-    color_unfilt = "#94A3B8"  # Slate gray
-    color_filt = "#0072B2"    # Okabe-Ito blue
+    width = 0.39
+    color_unfilt = "#165892"
+    color_filt = "#B34118"
 
     for ax, (rate_key, ci_key, mcn_key, title) in zip(axes, panels):
         u_vals, u_lo, u_hi = [], [], []
@@ -851,7 +851,7 @@ def plot_2x3_ablation(
             linewidth=0.7,
             yerr=[u_lo, u_hi],
             capsize=3,
-            error_kw={"elinewidth": 0.9, "ecolor": "#334155"},
+            error_kw={"elinewidth": 0.9, "ecolor": "#101820"},
             zorder=3,
         )
         b2 = ax.bar(
@@ -860,47 +860,19 @@ def plot_2x3_ablation(
             width,
             label="+ Spec-Ambiguity Filter",
             color=color_filt,
-            edgecolor="#004C78",
+            edgecolor="#863419",
             linewidth=0.7,
             yerr=[f_lo, f_hi],
             capsize=3,
-            error_kw={"elinewidth": 0.9, "ecolor": "#003554"},
+            error_kw={"elinewidth": 0.9, "ecolor": "#101820"},
             zorder=3,
         )
 
-        # Value labels: centered inside bars >= 20% with a matching pill so error-bar
-        # whiskers never strike through digits; placed above the upper CI otherwise.
-        for rect, val, hi, is_filt in (
-            [(r, v, h, False) for r, v, h in zip(b1, u_vals, u_hi)]
-            + [(r, v, h, True) for r, v, h in zip(b2, f_vals, f_hi)]
-        ):
-            label = f"{val:.1f}%"
-            if val >= 20.0:
-                bg = color_filt if is_filt else color_unfilt
-                ax.text(
-                    rect.get_x() + rect.get_width() / 2,
-                    val * 0.5,
-                    label,
-                    ha="center",
-                    va="center",
-                    fontsize=7.5,
-                    fontweight="bold",
-                    color="white" if is_filt else "#0F172A",
-                    bbox={"boxstyle": "round,pad=0.14", "facecolor": bg, "edgecolor": "none", "alpha": 0.94},
-                    zorder=5,
-                )
-            else:
-                ax.text(
-                    rect.get_x() + rect.get_width() / 2,
-                    val + hi + 1.8,
-                    label,
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.5,
-                    fontweight="bold",
-                    color="#1E293B",
-                    zorder=5,
-                )
+        # Place every estimate above its whisker and reserve a separate band for p-values.
+        for bars, values, highs in ((b1, u_vals, u_hi), (b2, f_vals, f_hi)):
+            for rect, val, hi in zip(bars, values, highs):
+                ax.text(rect.get_x() + rect.get_width() / 2, val + hi + 1.8,
+                        f"{val:.1f}", ha="center", va="bottom", fontsize=9, color="#203045")
 
         # Add exact McNemar brackets on F2P and P2F panels.
         if mcn_key is not None:
@@ -909,9 +881,7 @@ def plot_2x3_ablation(
                 if not pair_res:
                     continue
                 p_val = pair_res["p_exact"]
-                top = max(u_vals[idx] + u_hi[idx], f_vals[idx] + f_hi[idx]) + 5.0
-                if top < 20.0:
-                    top += 5.0
+                top = max(u_vals[idx] + u_hi[idx], f_vals[idx] + f_hi[idx]) + 12.0
                 lx, rx = x[idx] - width / 2, x[idx] + width / 2
                 ax.plot([lx, lx, rx, rx], [top, top + 2.6, top + 2.6, top], color="#333333", lw=0.85, zorder=4)
                 p_str = "p<0.001" if p_val < 0.001 else f"p={format_p_value(p_val)}"
@@ -921,14 +891,14 @@ def plot_2x3_ablation(
                     p_str,
                     ha="center",
                     va="bottom",
-                    fontsize=7.1,
+                    fontsize=8.5,
                     color="#111111",
                     fontweight="bold" if p_val < 0.05 else "normal",
                 )
 
         ax.set_xticks(x)
         ax.set_xticklabels([lbl for _, _, lbl in active_gens], fontsize=8.8)
-        ax.set_ylim(0, 114)
+        ax.set_ylim(0, 104)
         ax.set_yticks([0, 20, 40, 60, 80, 100])
         ax.set_ylabel("Percentage (%)" if ax is axes[0] else "")
         ax.set_title(title, pad=10)
@@ -936,21 +906,21 @@ def plot_2x3_ablation(
 
     n_evals = ", ".join(f"{c}: {summaries[c]['n_evaluated']}" for u, f, _ in active_gens for c in (u, f))
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.07), fontsize=9.5)
+    fig.legend(handles, labels, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.1), fontsize=9.5)
     fig.text(
         0.5,
         -0.04,
-        f"Error bars: Wilson 95% CIs. Brackets: exact two-sided McNemar's test (paired tasks). Evaluated n — {n_evals}.",
+        f"Wilson 95% intervals and paired exact McNemar tests. Evaluated n — {n_evals}.",
         ha="center",
         va="top",
-        fontsize=7.8,
+        fontsize=9,
         color="#555555",
     )
 
     saved: list[Path] = []
     for ext in ("pdf", "png"):
         out_path = out_dir / f"fig_2x3_ablation.{ext}"
-        fig.savefig(out_path, dpi=300)
+        fig.savefig(out_path, dpi=360, metadata={"CreationDate": None} if ext == "pdf" else None)
         saved.append(out_path)
     plt.close(fig)
     return saved
@@ -969,7 +939,7 @@ def plot_precision_recall_tokens(
         return []
 
     fig, (ax_pareto, ax_tok) = plt.subplots(
-        1, 2, figsize=(11.4, 4.35), gridspec_kw={"width_ratios": [1.08, 1.0]}, constrained_layout=True
+        1, 2, figsize=(9.5, 3.6), gridspec_kw={"width_ratios": [1.08, 1.0]}, constrained_layout=True
     )
 
     # Panel (a): F2P vs Precision with arrows from unfiltered -> filtered.
@@ -984,7 +954,7 @@ def plot_precision_recall_tokens(
         "C3": (8, -11),
         "C4_c1": (9, -2),
         "C4_unit": (-4, 9),
-        "C4_prop": (-64, 9),
+        "C4_prop": (-12, 11),
     }
 
     for u, f, _ in GENERATORS:
@@ -1017,7 +987,7 @@ def plot_precision_recall_tokens(
                 (px, py),
                 xytext=(dx, dy),
                 textcoords="offset points",
-                fontsize=8.0,
+                fontsize=9.5,
                 fontweight="bold" if cond in FILTERED_CONDITIONS else "normal",
                 color="#1E293B",
             )
@@ -1028,23 +998,13 @@ def plot_precision_recall_tokens(
     prec_min = min(prec_vals_all)
     ax_pareto.set_xlim(max(0.0, f2p_min - 8.0), min(100.0, max(50.0, f2p_max + 12.0)))
     ax_pareto.set_ylim(max(0.0, min(10.0, prec_min - 8.0)), 103.0)
-    ax_pareto.set_xlabel("Bug Catch Rate — F2P (%) ↑")
-    ax_pareto.set_ylabel("Bug-Report Precision (%) ↑")
-    ax_pareto.set_title("(a) Precision vs. Recall (Filter Trajectory)", pad=10)
+    ax_pareto.set_xlabel("Catch rate (F2P, %)")
+    ax_pareto.set_ylabel("Precision (%)")
+    ax_pareto.set_title("(a) Effect of filtering", pad=10)
     ax_pareto.grid(True, linestyle="--", alpha=0.6, zorder=0)
 
-    # Secondary legend keys for hollow (unfiltered) vs filled (filtered).
-    from matplotlib.lines import Line2D
-
-    leg_handles, leg_labels = ax_pareto.get_legend_handles_labels()
-    leg_handles.extend(
-        [
-            Line2D([0], [0], marker="o", color="none", markerfacecolor="white", markeredgecolor="#444444", markeredgewidth=1.4, markersize=6.5),
-            Line2D([0], [0], marker="o", color="none", markerfacecolor="#444444", markeredgecolor="#111111", markeredgewidth=0.8, markersize=6.5),
-        ]
-    )
-    leg_labels.extend(["Open: Unfiltered", "Filled: + Filter"])
-    ax_pareto.legend(leg_handles, leg_labels, loc="lower right", fontsize=7.6, frameon=True, facecolor="white", framealpha=0.88, edgecolor="#DDDDDD")
+    ax_pareto.text(0.97, 0.93, "Open = unfiltered\nFilled = filtered", ha="right",
+                   va="top", transform=ax_pareto.transAxes, fontsize=9, color="#203045")
 
     # Panel (b): Stacked average tokens/task (upstream generation vs filter judge) on evaluated tasks.
     y = np.arange(len(present))
@@ -1053,8 +1013,8 @@ def plot_precision_recall_tokens(
     totals_k = [g + f for g, f in zip(gen_k, flt_k)]
     max_tok_k = max(totals_k) if totals_k else 1.0
 
-    ax_tok.barh(y, gen_k, height=0.58, color="#56B4E9", edgecolor="#006BA4", linewidth=0.6, label="Upstream Generation", zorder=3)
-    ax_tok.barh(y, flt_k, left=gen_k, height=0.58, color="#E69F00", edgecolor="#A36E00", linewidth=0.6, label="Spec-Ambiguity Judge", zorder=3)
+    ax_tok.barh(y, gen_k, height=0.58, color="#56B4E9", edgecolor="#006BA4", linewidth=0.6, label="Generation", zorder=3)
+    ax_tok.barh(y, flt_k, left=gen_k, height=0.58, color="#E69F00", edgecolor="#A36E00", linewidth=0.6, label="Judge", zorder=3)
 
     for idx, cond in enumerate(present):
         s = summaries[cond]
@@ -1066,24 +1026,23 @@ def plot_precision_recall_tokens(
             f"{tot:.1f}k ({eff})",
             va="center",
             ha="left",
-            fontsize=7.6,
+            fontsize=9,
             color="#1E293B",
-            fontweight="bold" if cond == "C4_prop" else "normal",
         )
 
     ax_tok.set_yticks(y)
     ax_tok.set_yticklabels(present, fontsize=8.8)
     ax_tok.invert_yaxis()
-    ax_tok.set_xlim(0, max_tok_k * 1.46)
-    ax_tok.set_xlabel("Avg. Total Tokens per Evaluated Task (×1,000) ↓")
-    ax_tok.set_title("(b) Token Cost Breakdown (Evaluated Tasks)", pad=10)
+    ax_tok.set_xlim(0, max_tok_k * 1.54)
+    ax_tok.set_xlabel("Mean tokens per evaluated task (thousands)")
+    ax_tok.set_title("(b) Token use", pad=10)
     ax_tok.xaxis.grid(True, linestyle="--", alpha=0.6, zorder=0)
-    ax_tok.legend(loc="lower right", fontsize=8.0, frameon=True, facecolor="white", framealpha=0.9, edgecolor="#DDDDDD")
+    ax_tok.legend(loc="lower right", fontsize=8.5, frameon=True, facecolor="white", framealpha=0.9, edgecolor="#DDDDDD")
 
     saved: list[Path] = []
     for ext in ("pdf", "png"):
         out_path = out_dir / f"fig_precision_recall_tokens.{ext}"
-        fig.savefig(out_path, dpi=300)
+        fig.savefig(out_path, dpi=360, metadata={"CreationDate": None} if ext == "pdf" else None)
         saved.append(out_path)
     plt.close(fig)
     return saved
@@ -1112,13 +1071,13 @@ def render_latex_table(
 ) -> str:
     lines = [
         "% Auto-generated by bench/analyze_results.py — do not edit manually.",
-        "% Requires \\usepackage{booktabs}.",
+        "% Requires \\usepackage{booktabs,graphicx,amsmath}.",
         r"\begin{table*}[t]",
         r"\centering",
         r"\small",
-        rf"\caption{{BlindSpec 2$\times$3 ablation across {n_total_tasks} tasks (evaluated tasks per condition shown in $n$). Rates show Wilson 95\% confidence intervals; $p_{{\text{{F2P}}}}$ and $p_{{\text{{P2F}}}}$ report exact two-sided McNemar's test comparing each filtered row against its unfiltered parent. Token averages reflect evaluated tasks (prompt + completion, including judge overhead).}}",
+        rf"\caption{{BlindSpec 2$\times$3 ablation across {n_total_tasks} tasks (evaluated tasks per condition shown in $n$). Rates show Wilson 95\% confidence intervals. $p_{{\text{{F2P}}}}$ and $p_{{\text{{P2F}}}}$ report exact two-sided McNemar's test comparing each filtered row against its unfiltered parent. Token means and tokens per catch use evaluated rows only (prompt plus completion, including parent and judge for C4). Skipped children log zero and are excluded.}}",
         r"\label{tab:main_ablation}",
-        r"\begin{tabular}{lccrccccrrr}",
+        r"\resizebox{\linewidth}{!}{%", r"\begin{tabular}{lccrccccrrr}",
         r"\toprule",
         r"Condition & Blind & Filter & $n$ & F2P\% [95\% CI] $\uparrow$ & P2F\% [95\% CI] $\downarrow$ & Prec.\% $\uparrow$ & Avg. Tok. & Tok./F2P & $p_{\text{F2P}}$ & $p_{\text{P2F}}$ \\",
         r"\midrule",
@@ -1141,15 +1100,13 @@ def render_latex_table(
             p_f2p = "--"
             p_p2f = "--"
         name = LATEX_NAMES.get(cond, cond.replace("_", r"\_"))
-        if cond == "C4_prop":
-            name = rf"\textbf{{{name}}}"
         lines.append(
             f"{name} & {blind} & {filt} & {s['n_evaluated']} & "
             f"{_fmt_pct_ci(s['f2p_rate'], s['f2p_ci95'], latex=True)} & "
             f"{_fmt_pct_ci(s['p2f_rate'], s['p2f_ci95'], latex=True)} & "
             f"{prec_str} & {avg_tok} & {tok_f2p} & {p_f2p} & {p_p2f} \\\\"
         )
-    lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    lines.extend([r"\bottomrule", r"\end{tabular}%", r"}", r"\end{table*}"])
     return "\n".join(lines) + "\n"
 
 
@@ -1164,6 +1121,7 @@ def render_markdown_report(bundle: dict[str, Any]) -> str:
         "",
         "## 1. 2×3 Ablation Summary (Evaluated Tasks per Condition)",
         "",
+        "Token means and tokens per catch use evaluated rows only. Completed C4 includes generation and judge usage. The merged cost table averages all assigned rows, including errors and zero-cost skipped children. Failed parents retain their own cost.", "",
         "| Condition | n | F2P (95% CI) | P2F (95% CI) | Precision (95% CI) | Avg Tokens | Gen / Filter Tok | Tok / F2P | F2P / 100k Tok |",
         "| --- | ---: | --- | --- | --- | ---: | --- | ---: | ---: |",
     ]
@@ -1390,6 +1348,7 @@ def analyze(
 PAPER_PAIRS = (
     ("C1", "C2"), ("C1", "C3"), ("C4_unit", "C1"),
     ("C4_unit", "C2"), ("C4_unit", "C4_c1"), ("C4_prop", "C3"),
+    ("C1", "C4_c1"),
 )
 OUTCOMES = ("f2p_catch", "p2f_false_positive")
 METRICS = ("f2p", "p2f", "precision")
@@ -1400,7 +1359,20 @@ FAILURE_MODES = (
 
 
 def failure_mode(record: dict) -> str:
-    """Diagnose runner failures even when the benchmark recorded an ordinary P2F."""
+    """Partition rows by scored outcome first, then diagnose unevaluated rows."""
+    if record.get("eval_status") == "ok":
+        if record.get("f2p_catch"):
+            return "true_f2p"
+        if record.get("p2f_false_positive"):
+            return "false_positive_p2f"
+        if all(record.get(k) is False for k in OUTCOMES):
+            return "pass_both"
+        return "other"
+    return runner_diagnostic(record)
+
+
+def runner_diagnostic(record: dict) -> str:
+    """Secondary text evidence may coexist with a scored outcome."""
     error = str(record.get("error") or "").lower()
     if re.search(r"\b429\b|resource_exhausted|quota exceeded|too many requests", error):
         return "quota_429"
@@ -1420,13 +1392,6 @@ def failure_mode(record: dict) -> str:
         return "sandbox_import_crash"
     if record.get("test_syntax_ok") is False and (record.get("test_code") or not error or "syntax" in error):
         return "syntax_error"
-    if record.get("eval_status") == "ok":
-        if record.get("f2p_catch"):
-            return "true_f2p"
-        if record.get("p2f_false_positive"):
-            return "false_positive_p2f"
-        if all(record.get(k) is False for k in OUTCOMES):
-            return "pass_both"
     return "other"
 
 
@@ -1529,12 +1494,33 @@ def _paper_summary(tasks: dict, cond: str) -> dict:
     s = summarize_condition(tasks, cond)
     rows = [d[cond] for d in tasks.values() if cond in d]
     modes = Counter(map(failure_mode, rows))
+    diagnostics = Counter(runner_diagnostic(r) for r in rows if r.get("eval_status") == "ok")
+    diagnostics.pop("other", None)
     costs = [r.get("token_cost_usd") for r in rows]
+    # Sensitivity estimate for an independently attempted pipeline, including failed parents.
+    pipeline_costs = [
+        tasks[r["instance_id"]].get(PARENT_MAP[cond], {}).get("token_cost_usd")
+        if cond in PARENT_MAP and failure_mode(r) == "parent_skipped" else r.get("token_cost_usd")
+        for r in rows
+    ]
+    empty_judgments = [
+        r["instance_id"] for r in rows if cond in PARENT_MAP and r.get("eval_status") == "ok"
+        and r.get("filter_prompt_tokens") and not r.get("judge_details")
+    ]
     return {
+        "avg_cost_including_failed_parents_usd": (
+            math.fsum(pipeline_costs) / len(rows) if rows and None not in pipeline_costs else None
+        ),
+        "judge_usage_without_cases": empty_judgments,
         **{k: s[k] for k in (
             "n_tasks", "n_evaluated", "f2p_count", "f2p_denom", "p2f_count", "p2f_denom",
-            "precision_denom", "f2p_rate", "p2f_rate", "precision",
+            "precision_denom", "f2p_rate", "p2f_rate", "precision", "avg_total_tokens_eval",
+            "total_tokens_eval", "total_filter_tokens_eval", "all_total_tokens",
         )},
+        "total_prompt_tokens": s["all_prompt_tokens"],
+        "total_completion_tokens": s["all_completion_tokens"],
+        "total_token_cost_usd": math.fsum(costs) if None not in costs else None,
+        "evaluated_diagnostics": dict(diagnostics),
         "avg_token_cost_usd": math.fsum(costs) / len(rows) if rows and None not in costs else None,
         "failure_modes": {name: modes[name] for name in FAILURE_MODES},
     }
@@ -1550,8 +1536,12 @@ def _check_summary(root: Path, groups: list[dict]) -> None:
                          or row["condition"].startswith(c + "_")), None)
             if key not in lookup or cond not in lookup[key]:
                 raise ValueError(f"Unmatched summary.csv row {key} {row['condition']}")
+            if (key, cond) in checked:
+                raise ValueError(f"Duplicate summary.csv row {key} {cond}")
+            checked.add((key, cond))
             actual = lookup[key][cond]
-            for field in ("n_tasks", "n_evaluated", "f2p_rate", "p2f_rate", "precision", "avg_token_cost_usd"):
+            for field in ("n_tasks", "n_evaluated", "f2p_rate", "p2f_rate", "precision",
+                          "avg_token_cost_usd", "total_token_cost_usd", "total_prompt_tokens", "total_completion_tokens"):
                 if field not in row or not row[field]:
                     continue
                 expected = None if row[field] == "N/A" else float(row[field])
@@ -1559,13 +1549,14 @@ def _check_summary(root: Path, groups: list[dict]) -> None:
                 if field == "avg_token_cost_usd" and value is None:
                     actual[field] = expected
                     continue
-                tolerance = 5.001e-7 if field == "avg_token_cost_usd" else 5.001e-5
+                tolerance = 5.001e-7 if field.endswith("_cost_usd") else 5.001e-5
                 if value != expected and (None in (value, expected) or not math.isclose(value, expected, abs_tol=tolerance)):
                     raise ValueError(f"summary.csv mismatch for {key} {cond} {field}")
-            if key[0] == "combined":
-                checked.add(cond)
-    if checked != set(groups[0]["conditions"]):
-        raise ValueError("Missing combined conditions in summary.csv")
+    # Some exports contain only the combined block. Check every supplied scope in full.
+    scopes = {key[0] for key, _ in checked} | {"combined"}
+    for key, conditions in lookup.items():
+        if key[0] in scopes and any((key, cond) not in checked for cond in conditions):
+            raise ValueError(f"Missing conditions in summary.csv for {key}")
 
 
 def _tex(text: str) -> str:
@@ -1579,7 +1570,7 @@ def _table(out: Path, stem: str, caption: str, columns: str, header: str, rows: 
         r"% Requires booktabs and graphicx.",
         r"\begin{table*}[t]", r"\centering\small",
         rf"\caption{{{caption}}}\label{{tab:blindspec-{stem.replace('_', '-')}}}",
-        r"\setlength{\tabcolsep}{4pt}",
+        r"\setlength{\tabcolsep}{6pt}",
         r"\resizebox{\linewidth}{!}{%", rf"\begin{{tabular}}{{@{{}}{columns}@{{}}}}",
         r"\toprule", header + r" \\", r"\midrule", *rows,
         r"\bottomrule", r"\end{tabular}%", r"}\par\smallskip",
@@ -1612,46 +1603,81 @@ def _paper_tables(out: Path, groups: list[dict], resamples: int) -> None:
         for c, s in g["conditions"].items():
             cost = s["avg_token_cost_usd"]
             main.append(row(lang, _tex(c), f"{s['n_evaluated']}/{s['n_tasks']}",
-                            pct(s["f2p_rate"]), pct(s["p2f_rate"]), pct(s["precision"]),
+                            s["f2p_count"], s["p2f_count"], pct(s["f2p_rate"]), pct(s["p2f_rate"]), pct(s["precision"]),
+                            "--" if s["avg_total_tokens_eval"] is None else f"{s['avg_total_tokens_eval']:,.0f}",
                             "--" if cost is None else f"{1000 * cost:.3f}"))
-    _table(out, "main_2x3", r"Generator and ambiguity filter results by language.", "llrrrrr",
-           r"Group & Condition & Eval./total & F2P (\%) & P2F (\%) & Prec. (\%) & USD/1k", main,
+    _table(out, "main_2x3", r"Generator and filter results. Token means use evaluated tasks. Costs include errors and zero-cost skips.", "llrrrrrrrr",
+           r"Group & Condition & Eval./total & Hits & FP & F2P (\%) & P2F (\%) & Prec. (\%) & Tokens & USD/1k", main,
            r"C1 uses code, C2 uses blind unit tests and C3 adds properties. "
            r"C4\_c1, C4\_unit and C4\_prop filter C1, C2 and C3 respectively. "
-           r"Rates use logged outcomes. Precision is F2P/(F2P+P2F). Dashes indicate undefined values. "
-           r"Cost is the mean per 1,000 tasks including errors.")
+           r"Hits and FP count F2P and P2F. Precision is hits/(hits + FP). "
+           r"USD/1k scales mean logged cost per assigned task by 1,000. C4 includes parent and judge usage when evaluated. A skipped child logs zero and the failed parent retains its own cost.")
     _table(out, "repo_breakdown", "Logged outcomes by repository.", "llrcccccc",
            "Language & Repository & Tasks & " + " & ".join(map(_tex, ALL_CONDITIONS)), repos,
            r"Cells show F2P count / P2F count / evaluated tasks. A zero denominator means no evaluations.")
 
+    def exact_p(test):
+        if not test["n"]:
+            return "--"
+        value = test["p_exact"]
+        if 0 < value < 0.001:
+            mantissa, exponent = f"{value:.3e}".split("e")
+            return "$" + rf"{mantissa}\times 10^{{{int(exponent)}}}$"
+        return f"{value:.5g}"
+
     rows = []
-    for comparison in groups[0]["comparisons"]:
-        if rows:
-            rows.append(r"\addlinespace")
-        for metric, label in zip(METRICS, ("F2P", "P2F", r"Prec.$^\dagger$")):
-            effect = comparison[metric]
-            test = effect["mcnemar"]
-            lo, hi = effect["ci95"]
-            rows.append(row(
-                _tex(comparison["a"]), _tex(comparison["b"]), label, comparison["n_paired"],
-                pct(effect["delta_b_minus_a"]), f"[{pct(lo)}, {pct(hi)}]" if lo is not None else "--",
-                test["n"], f"{test['a_only']}/{test['b_only']}",
-                "--" if not test["n"] else f"{test['chi2_cc']:.2f}",
-                *(format_p_value(test[key], latex=True) if test["n"] else "--" for key in ("p_cc", "p_exact")),
-            ))
-    _table(out, "significance", "Paired contrasts across both languages.", "lllrrrrrrrr",
-           r"A & B & Metric & $n$ & $\Delta$ & 95\% CI & $n_t$ & $b/c$ & $\chi^2_c$ & $p_c$ & $p_{\rm exact}$",
-           rows, rf"Changes are B minus A in percentage points over $n$ matched evaluations. "
+    for g in groups:
+        if g["scope"] == "repo":
+            continue
+        for comparison in g["comparisons"]:
+            a, b = comparison["a"], comparison["b"]
+            if g["scope"] == "language" and (a, b) != ("C1", "C4_c1"):
+                continue
+            if rows:
+                rows.append(r"\addlinespace[2pt]")
+            for metric, label in zip(METRICS, ("F2P", "P2F", r"Prec.$^\dagger$")):
+                effect = comparison[metric]
+                test = effect["mcnemar"]
+                lo, hi = effect["ci95"]
+                rows.append(row(
+                    names.get(g["language"], _tex(g["language"])) if metric == "f2p" else "",
+                    _tex(a) if metric == "f2p" else "", _tex(b) if metric == "f2p" else "",
+                    label, comparison["n_paired"], pct(effect["delta_b_minus_a"]),
+                    f"[{pct(lo)}, {pct(hi)}]" if lo is not None else "--",
+                    test["n"], f"{test['a_only']}/{test['b_only']}", exact_p(test),
+                ))
+    _table(out, "significance", "Paired contrasts and language-specific effects of filtering C1.", "llllrrrrrr",
+           r"Group & A & B & Metric & $n$ & $\Delta$ (pp) & 95\% CI (pp) & $n_t$ & A/B only & Exact $p$",
+           rows, rf"Changes are B minus A over $n$ matched evaluations. "
            rf"Intervals use {resamples:,} paired bootstrap draws and omit undefined ratios. "
-           r"McNemar tests use $n_t$ tasks with A-only/B-only counts $b/c$. "
-           r"$\chi^2_c$ and $p_c$ use a continuity correction. Exact two-sided binomial $p$-values are unadjusted. "
-           r"$^\dagger$Precision intervals use all matched tasks. The test compares correctness only on jointly flagged tasks.")
+           r"Two-sided exact McNemar tests use $n_t$ tasks and the indicated discordant counts. "
+           r"Values are unadjusted. $^\dagger$Precision intervals use all matched tasks. "
+           r"The corresponding test concerns correctness on jointly flagged tasks only, a different estimand.")
 
 
 def analyze_merged(root: Path, out: Path, *, seed: int = 42, resamples: int = 10_000,
-                   skip_plots: bool = False) -> dict:
+                   skip_plots: bool = False, mode: str | None = None) -> dict:
     """Generate a paper bundle without touching the original audit or legacy figures."""
     tasks = _read_merged(root)
+    for iid, task in tasks.items():
+        if mode and any(r.get("mode") != mode for r in task.values()):
+            raise ValueError(f"Expected {mode} records for {iid}")
+        for child, parent in PARENT_MAP.items():
+            if child not in task or parent not in task:
+                continue
+            c, p = task[child], task[parent]
+            skipped = failure_mode(c) == "parent_skipped"
+            if not skipped and c.get("eval_status") != "ok":
+                continue
+            if skipped != (p.get("eval_status") != "ok"):
+                raise ValueError(f"Inconsistent parent status for {iid} {child}")
+            for field in ("prompt_tokens", "completion_tokens", "token_cost_usd"):
+                extra = "filter_" + field
+                if extra not in c and not skipped:
+                    continue
+                expected = 0 if skipped else p[field] + c[extra]
+                if (skipped and c.get(extra)) or not math.isclose(c.get(field, 0), expected, abs_tol=1.1e-8):
+                    raise ValueError(f"Inconsistent {field} for {iid} {child}")
     subsets = defaultdict(dict)
     subsets["combined", "all", "all"] = tasks
     for iid, d in tasks.items():
@@ -1674,7 +1700,7 @@ def analyze_merged(root: Path, out: Path, *, seed: int = 42, resamples: int = 10
         "model": first.get("model"), "mode": first.get("mode"), "n_tasks": len(tasks),
         "seed": seed, "resamples": resamples,
         "precision_test": "McNemar on jointly flagged tasks only. Delta and CI use both full paired ratios.",
-        "diagnostics": "Failure categories use runner messages and do not override logged benchmark flags.",
+        "diagnostics": "Scored flags take priority. evaluated_diagnostics overlaps the outcome counts.",
         "groups": groups,
     }
     out.mkdir(parents=True, exist_ok=True)
@@ -1718,7 +1744,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = args.mode or None
     try:
         if args.input:
-            report = analyze_merged(args.input, args.out_dir, seed=args.seed, skip_plots=args.skip_plots)
+            report = analyze_merged(args.input, args.out_dir, seed=args.seed, skip_plots=args.skip_plots, mode=mode)
             print(f"Analyzed {report['n_tasks']} tasks in {len(report['groups'])} groups -> {args.out_dir}")
             return 0
         bundle = analyze(

@@ -645,7 +645,13 @@ class BlindSpecCLITests(unittest.TestCase):
         self.assertIn("uses: ./", workflow_text)
         self.assertIn("--local-diff HEAD~1..HEAD --dry-run", workflow_text)
         self.assertIn("C4_prop", readme_text)
-        self.assertIn("88.9%", readme_text)
+        self.assertIn("bench/gha_final/summary.csv", readme_text)
+        stats = json.loads((REPO_ROOT / "paper/stats_summary.json").read_text(encoding="utf-8"))
+        for condition, row in stats["conditions"].items():
+            prefix = f"| `{condition}` |"
+            line, = (line for line in readme_text.splitlines() if line.startswith(prefix))
+            self.assertIn(f"{row['n_evaluated']}/{row['n_tasks']}", line)
+            self.assertIn(f"{row['precision']*100:.1f}% ({row['f2p_count']}/{row['precision_denom']})", line)
 
     def test_cli_mode_defaults_to_property_and_respects_flag_and_env(self) -> None:
         from unittest.mock import patch

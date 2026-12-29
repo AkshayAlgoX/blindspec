@@ -1,0 +1,120 @@
+{
+  "mui__material-ui-39108": {
+    "repo": "mui/material-ui",
+    "evidence": [
+      {
+        "audit_id": "A006",
+        "test": "<suite>",
+        "snippet": "import { describe, it, expect } from 'vitest';\nimport * as React from 'react';\nimport { render, screen, fireEvent } from '@testing-library/react';\nimport Select from './packages/mui-joy/src/Select/Select';\nimport Option from './packages/mui-joy/src/Option/Option';\n\ndescribe('Select Component - Keyboard Navigation and Accessibility', () => {\n  it('allows focusing the Select using the tab key', () => {\n    render(\n      <Select placeholder=\"Choose an option\">\n        <Option value=\"1\">Option 1</Option>\n        <Option value=\"2\">Option 2</Option>\n      </Select>\n    );\n\n    const button = screen.getByRole('combobox');\n    \n    // Simulates tabbing to the select button\n    button.focus();\n    expect(button).toHaveFocus();\n  });\n\n  it('navigates options using arrow keys when open', () => {\n    ",
+        "parent": "C2",
+        "buggy": "fail",
+        "fixed": "fail",
+        "failure_text": "Invalid Chai property: toHaveFocus",
+        "child": "C4_unit",
+        "decision": "TEST_ERROR",
+        "spec_quote": "",
+        "verified": false,
+        "filtered_outcome": "pass_both"
+      },
+      {
+        "audit_id": "A120",
+        "test": "<suite>",
+        "snippet": "import * as React from 'react';\nimport { describe, it, expect } from 'vitest';\nimport { render, screen, fireEvent } from '@testing-library/react';\nimport { CssVarsProvider } from '@mui/joy/styles';\nimport Select from './packages/mui-joy/src/Select/Select';\nimport Option from './packages/mui-joy/src/Option/Option';\n\ndescribe('Select keyboard navigation in Safari', () => {\n  it('allows the select button to be focusable via Tab and navigable with arrow keys', () => {\n    render(\n      <CssVarsProvider>\n        <Select placeholder=\"Choose one\">\n          <Option value={1}>One</Option>\n          <Option value={2}>Two</Option>\n        </Select>\n      </CssVarsProvider>,\n    );\n\n    const button = screen.getByRole('button', { name: /choose one/i });\n\n    // Ensure the button is focusable (tabInde",
+        "parent": "C1",
+        "buggy": "fail",
+        "fixed": "fail",
+        "failure_text": "window.matchMedia is not a function",
+        "child": "C4_c1",
+        "decision": "TEST_ERROR",
+        "spec_quote": "",
+        "verified": false,
+        "filtered_outcome": "pass_both"
+      }
+    ]
+  },
+  "pallets__flask-5014": {
+    "repo": "pallets/flask",
+    "evidence": [
+      {
+        "audit_id": "A012",
+        "test": "test_blueprint_init_non_empty_name_property",
+        "snippet": "def test_blueprint_init_non_empty_name_property(name):\n    \"\"\"Property-based test: Blueprints with non-empty names initialize successfully.\"\"\"\n    # Ensure that valid non-empty names do not raise ValueError during initialization\n    bp = Blueprint(name, __name__)\n    assert bp.name == name",
+        "parent": "C3",
+        "buggy": "fail",
+        "fixed": "fail",
+        "failure_text": "name='.',",
+        "child": "C4_prop",
+        "decision": "AMBIGUOUS_SPEC",
+        "spec_quote": "",
+        "verified": false,
+        "filtered_outcome": "true_f2p"
+      },
+      {
+        "audit_id": "A051",
+        "test": "test_blueprint_init_empty_name",
+        "snippet": "def test_blueprint_init_empty_name():\n    \"\"\"Verify that a ValueError is raised when trying to initialize a Blueprint with an empty name.\"\"\"\n    with pytest.raises(ValueError):\n        Blueprint(\"\", __name__)",
+        "parent": "C3",
+        "buggy": "fail",
+        "fixed": "fail",
+        "failure_text": "DID NOT RAISE",
+        "child": "C4_prop",
+        "decision": "CONFIRMED_BUG",
+        "spec_quote": "It would be helpful if a `ValueError` was raised when trying to do that.",
+        "verified": true,
+        "filtered_outcome": "true_f2p"
+      }
+    ]
+  },
+  "mui__material-ui-34337": {
+    "repo": "mui/material-ui",
+    "evidence": [
+      {
+        "audit_id": "A016",
+        "test": "<suite>",
+        "snippet": "import { describe, it } from 'vitest';\nimport { render } from '@testing-library/react';\nimport * as React from 'react';\nimport ButtonUnstyled from './packages/mui-base/src/ButtonUnstyled';\n\ndescribe('ButtonUnstyled', () => {\n  it('renders as an <a> element when href prop is provided', () => {\n    const { container } = render(<ButtonUnstyled href=\"https://mui.com/\">Link Button</ButtonUnstyled>);\n    const rootElement = container.firstChild;\n\n    if (!rootElement) {\n      throw new Error('Root element not found');\n    }\n\n    if (rootElement.tagName.toLowerCase() !== 'a') {\n      throw new Error(`Expected tag \"a\", but got \"${rootElement.tagName.toLowerCase()}\"`);\n    }\n  });\n\n  it('renders as an <a> element when to prop is provided', () => {\n    const { container } = render(<ButtonUnstyled to",
+        "parent": "C1",
+        "buggy": "fail",
+        "fixed": "pass",
+        "failure_text": "Expected tag \"a\", but got \"button\"",
+        "child": "C4_c1",
+        "decision": "CONFIRMED_BUG",
+        "spec_quote": "If neither `component`, nor `components.Root` are provided and `href` or `to` props are present, the default rendered element should be `a` instead of `button` (as per https://github.com/mui/material-ui/pull/32403#pullrequestreview-976943341).",
+        "verified": true,
+        "filtered_outcome": "true_f2p"
+      },
+      {
+        "audit_id": "A033",
+        "test": "<suite>",
+        "snippet": "import { describe, it, expect } from 'vitest';\nimport * as React from 'react';\nimport { render, screen } from '@testing-library/react';\nimport ButtonUnstyled from './packages/mui-base/src/ButtonUnstyled/ButtonUnstyled';\n\ndescribe('ButtonUnstyled', () => {\n  it('renders as `a` when `href` prop is provided', () => {\n    render(<ButtonUnstyled href=\"https://mui.com\">Link Button</ButtonUnstyled>);\n    const linkElement = screen.getByRole('link', { name: /link button/i });\n    expect(linkElement).toBeDefined();\n    expect(linkElement.tagName).toBe('A');\n    expect(linkElement.getAttribute('href')).toBe('https://mui.com');\n  });\n\n  it('renders as `a` when `to` prop is provided', () => {\n    render(<ButtonUnstyled to=\"/some-route\">Route Button</ButtonUnstyled>);\n    const linkElement = screen.get",
+        "parent": "C2",
+        "buggy": "fail",
+        "fixed": "fail",
+        "failure_text": "Unable to find an accessible element with the role \"link\"",
+        "child": "C4_unit",
+        "decision": "CONFIRMED_BUG",
+        "spec_quote": "If neither `component`, nor `components.Root` are provided and `href` or `to` props are present, the default rendered element should be `a` instead of `button` (as per https://github.com/mui/material-ui/pull/32403#pullrequestreview-976943341).",
+        "verified": true,
+        "filtered_outcome": "false_positive_p2f"
+      }
+    ]
+  },
+  "django__django-13670": {
+    "repo": "django/django",
+    "evidence": [
+      {
+        "audit_id": "A158",
+        "test": "test_dateformat_y_years_less_than_1000",
+        "snippet": "def test_dateformat_y_years_less_than_1000():\n    # Test years < 1000 with the 'y' format specifier to ensure leading zeros are correctly included\n    d1 = datetime.datetime(123, 4, 5, 6, 7)\n    df1 = DateFormat(d1)\n    assert df1.y() == '23'\n    assert format(d1, 'y') == '23'\n\n    d2 = datetime.datetime(9, 1, 1)\n    df2 = DateFormat(d2)\n    assert df2.y() == '09'\n    assert format(d2, 'y') == '09'\n\n    d3 = datetime.datetime(99, 12, 31)\n    df3 = DateFormat(d3)\n    assert df3.y() == '99'\n    assert format(d3, 'y') == '99'\n\n    d4 = datetime.datetime(999, 5, 5)\n    df4 = DateFormat(d4)\n    assert df4.y() == '99'\n    assert format(d4, 'y') == '99'",
+        "parent": "C2",
+        "buggy": "fail",
+        "fixed": "pass",
+        "failure_text": "assert '3' == '23'",
+        "child": "C4_unit",
+        "decision": "CONFIRMED_BUG",
+        "spec_quote": "dateformat.y() doesn't support years < 1000.",
+        "verified": true,
+        "filtered_outcome": "true_f2p"
+      }
+    ]
+  }
+}

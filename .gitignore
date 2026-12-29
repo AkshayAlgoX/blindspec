@@ -6,3 +6,8 @@ __pycache__/
 bench/data/*.jsonl
 bench/logs/
 bench/.repo_cache/
+
+bench/gha_run*/
+bench/gha_final_staging/
+
+paper/blindspec_arxiv.tar.gz

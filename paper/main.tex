@@ -1,0 +1,183 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+% Omit time- and directory-dependent PDF metadata for reproducible builds.
+\ifdefined\pdfinfoomitdate\pdfinfoomitdate=1\fi
+\ifdefined\pdftrailerid\pdftrailerid{}\fi
+\ifdefined\pdfsuppressptexinfo\pdfsuppressptexinfo=15\fi
+\usepackage[margin=0.78in,top=0.72in,bottom=0.75in,columnsep=0.26in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext}
+\AtBeginDocument{\renewcommand{\ttdefault}{lmtt}}
+\usepackage{amsmath}
+\usepackage{newtxmath}
+\usepackage{microtype,graphicx,booktabs,balance}
+\usepackage[font=small,labelfont=bf,skip=5pt]{caption}
+\usepackage{xcolor}
+\definecolor{ink}{HTML}{134E73}
+\usepackage[colorlinks,linkcolor=ink,citecolor=ink,urlcolor=ink,
+  pdfauthor={Akshaya R},
+  pdftitle={BlindSpec: How Much Implementation Context Do Regression Tests Need?}]{hyperref}
+\setlength{\emergencystretch}{1.6em}
+\setlength{\dbltextfloatsep}{12pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{12pt plus 2pt minus 2pt}
+\renewcommand{\dbltopfraction}{0.88}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\dblfloatpagefraction}{0.65}
+\raggedbottom
+\newcommand{\ca}{\texttt{C4\_c1}}
+\newcommand{\bu}{\texttt{C4\_unit}}
+\newcommand{\bp}{\texttt{C4\_prop}}
+\newcommand{\id}[1]{{\small\texttt{\detokenize{#1}}}}
+\title{\vspace{-1.5em}\bfseries BlindSpec: How Much Implementation Context\\ Do Regression Tests Need?}
+\author{Akshaya R\\[2pt]
+  \small Department of Computer Science and Engineering\\
+  \small BGS College of Engineering and Technology, Bengaluru, India\\[2pt]
+  \small \href{mailto:rakshay5764@gmail.com}{\nolinkurl{rakshay5764@gmail.com}}
+  \quad\textbar\quad Code \& Data \url{https://github.com/AkshayAlgoX/blindspec}}
+\date{\vspace{-1.5em}}
+\begin{document}
+\maketitle
+\begin{abstract}
+A developer can paste a bug report and an interface into a chat window without sharing the implementation. Can the resulting tests distinguish a defect from its fix? We study 100 issues from 15 repositories, split evenly between Python and TypeScript. We pair three generation prompts with an optional filter that asks for textual evidence for each failure. Code-aware unit tests caught 33 bugs but also failed on 43 fixed revisions across 93 evaluations. Filtering yielded 21 catches and reduced false alarms to 15. Filtered blind unit tests achieved the highest pooled precision (14 of 20 flags), yet only one catch came from TypeScript. There, filtering code-aware tests removed 15 false alarms at the cost of three catches. Adding property tests did not improve pooled detection. Four execution traces show how fixture assumptions, DOM queries and overbroad properties affect the result. The choice of context depends on both the cost of reviewing false alarms and the cost of leaving a defect undetected.
+\end{abstract}
+
+\section{Introduction}
+Suppose a developer asks a web chat for a regression test before sharing a patch. The issue describes the desired behavior. The developer may also supply method signatures or a component's public properties. With these inputs a model can propose a concrete assertion, but it still has to know how to construct a valid input and how to observe the result. A request about the HTML tag rendered by a button, for example, can become a test of whether an accessibility query can find that button. The distinction matters even when the issue states the expected tag explicitly.
+
+BlindSpec measures two consequences of that gap. A test can miss a bug, leaving the developer without a reproducer. It can also fail on the reference fix, directing attention to an assumption that the fix never promised to satisfy. We use the fraction of flags that discriminate between the revisions as a measure of precision. We use the fraction of evaluated issues caught as a measure of coverage of known defects. Neither quantity measures source-line coverage or a developer's subjective trust.
+
+Our experiment approximates description-led chat with a structured, implementation-masked prompt. A benchmark harness supplies changed-file and symbol information that a user might omit. We compare this setting with a code-aware prompt and ask whether a second reading of the specification can improve the quality of the reports. Reusing each generated suite lets us separate the effect of filtering from the variability of generating fresh tests.
+
+Three questions guide the analysis. How much catch rate is associated with access to source bodies? Which failures does a quote requirement remove, and what useful evidence disappears with them? Finally, does asking for properties improve the blind generator enough to justify its token use? The answer to the first question differs sharply across the two repository samples. The second requires tracking individual suites, since filtering can uncover a catch even as the total number of catches falls.
+
+\section{Related Work}
+SWE-bench frames issue resolution as editing a repository given a problem statement and an existing codebase~\cite{jimenez2023}. Multi-SWE-bench extends this setting to other ecosystems, including TypeScript~\cite{zan2025}. BlindSpec holds the reference edit fixed and evaluates the test suite produced for each issue. This permits separate accounting for failure on the old revision and failure on the repaired one.
+
+TDD-Bench Verified studies whether a model can produce tests before a fix is available, using execution and coverage to assess them~\cite{ahmed2024}. SWT-Bench examines how code agents turn issues into tests and how those tests can help validate candidate patches~\cite{mundler2024}. Our comparison focuses on which implementation details enter the generation prompt and whether a later evidence check changes the set of reports. A generator receives localization hints throughout, so the experiment does not measure autonomous repository search.
+
+QuickCheck describes randomized checking of executable properties over generated inputs~\cite{quickcheck}. In a description-led setting the model must infer both the property and its input domain. An overly broad domain can produce a small, reproducible counterexample to an assertion that the specification never required. We examine this mechanism directly in a Flask trace.
+
+\input{generated/main_2x3_table.tex}
+\section{Benchmark and Methodology}
+\subsection{Tasks and curation}
+The frozen run comprises 600 task--condition records from \id{gemini-3.5-flash-lite}. Each of the 100 distinct issues appears once in each condition. The 50 Python tasks span 12 repositories. The curation script intersects SWE-bench Verified with IBM's TDD-Bench Verified identifiers, requires a Python change, a problem statement and reference fail-to-pass tests, and stratifies by repository and difficulty. The 50 TypeScript tasks come from three Multi-SWE-bench repositories. The script requires a non-test TypeScript or TSX source change outside declaration files, reference fail-to-pass tests and descriptive text. It prefers linked issue text, falls back to the pull-request title and body, and stratifies the candidate pool by repository and patch size. Large TypeScript repositories have a bounded candidate scan. The resulting sample represents this curation procedure.
+
+\subsection{Three generators, two reporting policies}
+\textbf{C1} requests regression unit tests with the specification and available unmasked buggy files for the localized change. The runner can fall back to a reversed patch if it finds no matching file. \textbf{C2} requests unit tests using masked contracts. \textbf{C3} uses the same input policy and additionally requests property tests with Hypothesis or fast-check. These labels describe prompts. The model can omit requested tests, and C3 generates a new suite rather than appending to C2. The design crosses each prompt with unfiltered or filtered reporting. The respective filtered conditions are \ca{}, \bu{} and \bp{}.
+
+Each blind contract contains the path, language, problem statement, changed symbols and masked source. The masker uses tree-sitter to identify bodies to replace while retaining interface information and documentation. If full-file masking is unavailable, it processes change hunks and can substitute a stub. For C2, 97 tasks logged only the AST body mask, two logged a mixture and one logged only a hunk stub. The harness checks the contract schema and scans blind prompts for leakage. All recorded schema and leakage flags passed. These checks cannot rule out clues in issue prose, identifiers, repair diagnostics or fallback context.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_2x3_ablation.pdf}
+\caption{Pooled outcomes by generation prompt. Each pair shares its generated tests. Bars show percentages with Wilson intervals. Brackets compare paired binary outcomes before and after filtering.}
+\label{fig:ablation}
+\end{figure*}
+\input{generated/significance_table.tex}
+
+\subsection{Execution and filtering}
+The harness validates generated syntax with tree-sitter. The logs show up to two repair attempts for generation or setup problems. The runner tests the buggy revision and the corresponding patched revision separately. Python uses pytest with the SWE-bench Docker setup, which disables container networking during tests. TypeScript uses Vitest in temporary worktrees, with shared tools and a jsdom environment for DOM-dependent tests. This environment can lack browser APIs. A setup error that prevents evaluation and an exception raised inside a collected test have different consequences for scoring.
+
+When a parent has a buggy-side failure, the same model judges the failing cases in a batch using the specification, masked context, tests and failure evidence. It can confirm a bug, identify an ambiguous requirement or identify a test error. A confirmation requires a complete quotation from the specification or retained documentation. The verifier normalizes whitespace and lightweight Markdown. Missing, invalid and unsupported confirmations are treated as ambiguous. A valid quote establishes textual provenance. It does not establish that every assertion follows from that text.
+
+The runner retains named confirmed Python tests and executes the reduced suite on both revisions. The audit contains 128 named Python judgments and 86 TypeScript judgments at whole-suite granularity. In the latter case confirmation retains the entire suite. If the buggy revision passed, or if nothing remains after review, the child records pass/pass without a fresh pair of executions. A parent evaluation error skips the child.
+
+\subsection{Outcomes and statistical analysis}
+Let $n$ count evaluated tasks for a condition. A catch ($H$) requires failure on the buggy revision and passage on the fixed revision. A false alarm ($F$) means failure on the fixed revision, including failure on both revisions. We retain the benchmark's P2F label for this broad definition. Of 162 P2F records, 159 failed on both revisions and three passed only on the buggy revision. The reported rates are
+\[
+ \mathrm{F2P}=H/n,\qquad \mathrm{P2F}=F/n,\qquad
+ \mathrm{Precision}=H/(H+F).
+\]
+Precision is undefined without flags. A no-report outcome contributes to $n$ alone. This convention counts a whole suite once even if several tests fail.
+
+We use Wilson 95\% intervals for individual rates. For differences we intersect the evaluated task IDs of each pair and resample complete task pairs with replacement 10,000 times (seed 42). We use percentile intervals and recompute both precision denominators on every draw, omitting undefined differences. Exact two-sided McNemar tests use the binomial tails of discordant task counts. For precision, the auxiliary binary test compares correctness only among joint flags. It cannot test the full difference of ratios, for which we report a bootstrap interval. We present exploratory unadjusted tests and separately check Holm adjustments across the three pooled filter comparisons within each binary metric.
+
+\subsection{Token and cost accounting}
+Token means and tokens per catch use evaluated records, adding prompt and completion tokens across generation and repairs. A completed C4 record includes its parent's tokens plus incremental judge tokens, which are zero when no judgment is needed. We checked these identities row by row. The logged dollar amounts correspond to \$0.30 per million prompt tokens and \$2.50 per million completion tokens. The cost column scales the mean over \emph{assigned} tasks to 1,000 tasks, matching the frozen CSV. The 7, 4 and 5 skipped children of C1, C2 and C3 respectively contribute zero tokens and zero dollars to that accounting. Failed parents retain their own usage. Adding all six columns would double-count reused generation.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.49\linewidth]{generated/precision_f2p_pareto.pdf}\hfill
+\includegraphics[width=.49\linewidth]{generated/cost_vs_precision.pdf}
+\caption{Pooled precision against catch rate (left) and mean logged token cost (right). The dashed frontier maximizes both plotted rates. Costs use assigned tasks including errors and zero-cost skipped children.}
+\label{fig:frontier}
+\end{figure*}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_precision_recall_tokens.pdf}
+\caption{Arrows connect each parent to its filtered child. The token breakdown uses evaluated tasks only. The generation segment includes repairs, and the judge segment is incremental. Counts alongside the bars are catches over evaluations.}
+\label{fig:usage}
+\end{figure*}
+
+\section{Results}
+\subsection{Detection and false alarms}
+Table~\ref{tab:blindspec-main-2x3} gives counts and rates. C1 catches the most issues (33/93). C2 catches 18/96 and C3 catches 14/95. On the 91 issues evaluated by both C1 and C2, 21 catches are unique to C1 and six to C2. The paired difference in favor of C1 is 16.5 percentage points (95\% interval 5.5 to 27.5). The analogous false-alarm difference has an interval spanning zero. Hiding bodies by itself provides little assurance against false alarms.
+
+Filtering moves every pooled result toward fewer catches and higher precision (Figure~\ref{fig:ablation}). The largest precision gain is for blind unit tests, from 30.5\% to 70.0\%. The latter estimate rests on 20 flags, with a Wilson interval of 48.1--85.5\%. In contrast, C1 produces 76 flags. A reviewer who wants a short queue and a developer trying to reproduce as many issues as possible have different reasons to choose a prompt.
+
+For a sensitivity check, we restrict all methods to the 90 issues with six evaluations. In table order, the catch counts are 32, 16, 14, 20, 12 and 9, and the false-alarm counts are 42, 39, 44, 14, 6 and 9. C1 still catches the most issues and \bu{} still has the highest precision (12/18). The restriction addresses unequal denominators but excludes difficult execution environments.
+
+\input{generated/repo_breakdown_table.tex}
+\subsection{Paired effects of filtering}
+Table~\ref{tab:blindspec-significance} reports matched differences. Filtering C1 removes 28 false alarms and adds none. It loses 13 catches and gains one. With Holm adjustment, the pooled C1 catch reduction remains detectable ($p=0.0055$), while the C2 and C3 catch comparisons both have adjusted $p=0.438$. All three pooled false-alarm reductions have adjusted $p<0.001$. Part of this difference follows from the reporting rule. A filter that suppresses reports can lower the false-alarm rate without improving the underlying tests.
+
+The language split clarifies the cost of suppression. In Python, C1 falls from 20 catches to 11 after filtering, with ten losses and one gain. In TypeScript it falls from 13 to 10. The TypeScript catch difference is $-6.7$ points (95\% interval $-15.6$ to $0.0$, exact $p=0.25$). A meaningful loss remains plausible. The false-alarm rate falls by 33.3 points (interval $-46.7$ to $-20.0$ for filtered minus parent, $p=6.104\times10^{-5}$).
+
+TypeScript precision rises from 39.4\% to 66.7\%, a paired gain of 27.3 points (interval 9.6 to 47.4). All 15 joint flags have identical correctness, giving $p=1$ for the auxiliary test. The gain comes entirely from changing which tasks reach review. Testing only the joint flags discards exactly that selection effect.
+
+\subsection{Efficiency and repository mix}
+The pooled precision--catch frontier contains C1, \ca{} and \bu{} (Figure~\ref{fig:frontier}). The price of a catch changes the ranking. C2 uses 45,214 evaluated tokens per catch compared with 54,239 for C1. Yet C2 produces 41 false alarms for its 18 catches. The filtered blind unit condition requires 93,657 tokens per catch, including an average 5,181 judge tokens per evaluated task (Figure~\ref{fig:usage}). The code-aware filtered condition requires 113,788 tokens per catch. A cost per catch omits the time a person spends triaging the resulting queue.
+
+Skipped children also affect deployment estimates. If each filtered strategy pays for its failed parents as well, the scaled costs become \$8.412 for \ca{}, \$4.841 for \bu{} and \$5.445 for \bp{} per 1,000 assignments. We obtained these sensitivity figures by substituting each skipped child's parent cost for its zero entry. This calculation keeps the parent charge exactly once within a strategy.
+
+Table~\ref{tab:blindspec-repo-breakdown} shows why pooled precision alone is a poor guide to a particular repository. On Django, \bu{} records seven catches and one false alarm against seven and eight for C2. Six catches are shared. One disappears and another emerges. On Material UI, \ca{} retains nine of ten C1 catches while reducing false alarms from nine to two. On Vue, C2 and C3 each catch zero of 22 tasks. Their filtered variants eliminate all flags, leaving precision undefined.
+
+\section{Analysis and Case Studies}
+\subsection{What a blind prompt leaves open}
+The Python blind unit generator produces 17 catches, compared with one in TypeScript. Even within TypeScript, the result is concentrated in two UI repositories, Material UI and Vue, which together contribute 49 of 50 tasks. A signature can constrain an input type without describing how to mount a component, configure browser substitutes or query the resulting DOM. These provide plausible failure mechanisms. The data cannot isolate language from task composition, framework or runner behavior.
+
+The filtered choice also differs by sample. In Python, \bu{} catches 13 bugs and produces four false alarms, compared with 11 and ten for \ca{}. In TypeScript, \ca{} has the highest precision and the most catches among filtered methods. Choosing \bu{} there leaves just one catch and two false alarms. A low false-alarm rate can therefore conceal near-total abstention.
+
+\subsection{Properties and suite rescue}
+C3 has fewer pooled catches and more false alarms than C2. The decline is concentrated in Python, where catches fall from 17 to 11. In TypeScript they rise from one to three, alongside an increase from 23 to 28 false alarms. The prompts generate different suites, so this contrast measures the effect of the prompt, including any changes to the unit tests. In the filtered comparison \bp{} has nine pooled catches and ten false alarms against 14 and six for \bu{}.
+
+A \emph{suite rescue} occurs when a parent fails on the fixed revision but its filtered child fails only on the buggy revision. The logs contain three C3 rescues, one C2 rescue and one C1 rescue. Among the three C3 rescues, two drop tests judged erroneous and one drops an ambiguous property. Eight C3 catches also disappear. Reporting rescues alone would reverse the impression given by the net change.
+
+\subsection{Four execution traces}
+We selected the following cases to illustrate distinct mechanisms. Audit identifiers refer to the blinded snippets. The separate key links them to generator outcomes and model judgments. The excerpts below come from generated tests and runner output.
+
+\begingroup\raggedright
+\paragraph{A boundary value in Django.}
+\id{django__django-13670} (\id{django/django}, A158) concerns the two-digit year returned by \texttt{DateFormat.y}. C2 constructs a date in year 123 and checks \verb|assert df1.y() == '23'|. The buggy run reports \verb|assert '3' == '23'|. The fixed run passes. The judge verifies the statement about years below 1000 and keeps the test, so both C2 and \bu{} score F2P. A single concrete year exposes the loss of a digit.
+
+\paragraph{A Flask suite rescue.}
+In \id{pallets__flask-5014} (\id{pallets/flask}, A012 and A051), C3 expects an empty blueprint name to raise \texttt{ValueError}. The buggy revision reports \texttt{DID NOT RAISE}. A second test assumes all nonempty names are valid. Hypothesis finds \verb|name='.'|, which both versions reject because names cannot contain a dot. On the fixed revision one test passes and one fails, giving P2F. The judge marks the property ambiguous and retains the empty-name example. The reduced \bp{} suite scores F2P.
+
+\paragraph{A missing matcher.}
+For \id{mui__material-ui-39108} (\id{mui/material-ui}, A006), C2 calls \verb|button.focus()| and checks focus with \texttt{toHaveFocus}. Both runs report \texttt{Invalid Chai property: toHaveFocus}. C1 encounters a different environment assumption on the same task (A120), \texttt{window.matchMedia is not a function}. Both parents score P2F. The judge marks each suite as a test error, and \bu{} and \ca{} issue no report. Suppression spares a reviewer the failures but yields no evidence about keyboard navigation.
+
+\paragraph{Checking the tag directly.}
+For \id{mui__material-ui-34337} (\id{mui/material-ui}, A016 and A033), C1 inspects the root tag of \texttt{ButtonUnstyled} when given \texttt{href} or \texttt{to}. The buggy revision reports \verb|Expected tag "a", but got "button"|. Both tests pass on the fix. The judge verifies the requirement for the default element and \ca{} retains this F2P. C2 instead queries the accessible link role. The fixed DOM contains an anchor with \texttt{to} but no \texttt{href}, and the query fails. C2 and \bu{} both score P2F despite the same verified quotation for the filtered suites. Together with the preceding case, this shows where the code-aware filter preserves a catch and where it removes an alarm.
+
+\par\endgroup
+\subsection{Reconciling failure categories}
+The mutually exclusive ledger contains 109 F2P, 162 P2F and 297 pass/pass outcomes, including suppressed reports. The remaining 32 records comprise nine syntax rejections, seven other sandbox or collection errors and 16 parent skips. None record HTTP 429. We assign completed rows by their scored flags before consulting diagnostic text. For example, \id{sympy__sympy-21612} (C1) lacks the ANTLR runtime and \id{django__django-14376} (C2) lacks MySQLdb. Both failures occur inside collected tests and count as P2F. We retain these diagnostic matches separately.
+
+A further 11 Django C1 suites failed on the buggy revision but yielded no named cases for \ca{}. The parser recognizes test methods only in classes whose names begin with \texttt{Test}. These suites used other class names. The children consumed judge tokens but logged no judgments and no reports, suppressing four catches and seven false alarms. These are evaluated outcomes, distinct from parent skips. Part of the apparent filter effect therefore comes from test discovery.
+
+\balance
+\section{Threats to Validity}
+\paragraph{Sampling and inference.}
+The study uses a single model for generation and judgment and one frozen outcome per condition and task. Shared model errors, training exposure to public issues and localization from the reference change may all influence the comparison. Paired resampling captures variation across tasks conditional on this run. It does not capture variation across model calls or account for correlations within repositories. The language comparisons and selected examples are exploratory.
+
+\paragraph{Execution failures.}
+In the frozen run, the container for \id{pylint-dev__pylint-4551} was broken. It produced internal pytest configuration errors for all parents. The logged traceback is truncated. We cannot attribute the failure to a particular package. We retain all ten TypeScript syntax-related records. Nine generated suites failed tree-sitter validation (five C1, two C2, two C3). The tenth, \id{vuejs__core-8535} in C3, passed validation, but Vue's compiler rejected \texttt{(window as any)} inside a script fixture with an unexpected-token error. It remains a scored P2F. Excluding unevaluated rows may favor generators that encounter more setup failures. Recording zero usage for skipped children also understates the expense of an independently attempted filtered pipeline.
+
+\paragraph{Construct validity and human review.}
+A fixed-side failure may expose a dependency mismatch or an incomplete reference fix. Conversely, a passing fix can satisfy a test for incidental reasons. The filter can retain an unjustified inference supported by a topically relevant quotation. TypeScript suite-level decisions also preclude the selective pruning observed in Python. The blinded audit file contains all 214 judgments, with the condition and verdict key stored separately. No human verdicts have been entered. We make no claim of human agreement or measured reviewer trust.
+
+\section{Conclusion}
+Blind unit tests with evidence filtering yield the most precise pooled reports. Their usefulness depends on which issues they can reach. In Python they retain a meaningful set of catches. In the TypeScript sample, filtering code-aware tests preserves ten catches while cutting false alarms from 20 to five. For a developer who can share only an interface, a useful next experiment is to supply explicit fixture constraints and DOM observation rules. The Flask and Material UI traces suggest testing those additions separately from the amount of source code supplied.
+
+\bibliographystyle{abbrv}
+\bibliography{references}
+\end{document}

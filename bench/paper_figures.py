@@ -29,7 +29,7 @@ def plot_results(conditions: dict, out: Path) -> None:
 
     for field, stem, xlabel, scale in (
         ("f2p_rate", "precision_f2p_pareto", "Fail-to-pass rate (%)", 100),
-        ("avg_token_cost_usd", "cost_vs_precision", "Mean token cost (USD per 1,000 tasks)", 1000),
+        ("avg_token_cost_usd", "cost_vs_precision", "Logged USD per 1,000 assigned tasks", 1000),
     ):
         points = {c: (s[field] * scale, s["precision"] * 100) for c, s in conditions.items()
                   if s[field] is not None and s["precision"] is not None}
@@ -45,14 +45,14 @@ def plot_results(conditions: dict, out: Path) -> None:
         from matplotlib.lines import Line2D
         from matplotlib.ticker import MaxNLocator
 
-        with rc_context({"pdf.fonttype": 42, "font.family": "DejaVu Sans", "font.size": 10,
+        with rc_context({"pdf.fonttype": 42, "font.family": "DejaVu Sans", "font.size": 12,
                          "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": GRID,
                          "xtick.color": INK, "ytick.color": INK}):
-            fig = Figure(figsize=(6.6, 4.35))
+            fig = Figure(figsize=(5.9, 4.0))
             ax = fig.subplots()
-            fig.subplots_adjust(left=.115, right=.97, bottom=.25, top=.96)
+            fig.subplots_adjust(left=.15, right=.97, bottom=.26, top=.96)
             ax.set(xlim=(-.025 * xmax, xmax), ylim=(-4, 104), xlabel=xlabel, ylabel="Precision (%)")
-            ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
             ax.set_yticks(range(0, 101, 20))
             ax.spines[["right", "top"]].set_visible(False)
             ax.tick_params(length=0, pad=6)
@@ -68,16 +68,16 @@ def plot_results(conditions: dict, out: Path) -> None:
                 color = FILTER if filtered else BASE
                 ax.scatter(x, y, s=83, marker="D" if filtered else "o", color=color,
                            edgecolor="white", linewidth=1.1, zorder=3)
-                left = x > .78 * xmax
-                ax.annotate(name, (x, y), xytext=(-9 if left else 9, 0),
+                left = x > .78 * xmax or (field == "avg_token_cost_usd" and name == "C4_prop")
+                ax.annotate(name, (x, y), xytext=(-9 if left else 9, 12 if (x, y) in edge else 0),
                             ha="right" if left else "left", va="center", color=color,
                             textcoords="offset points", weight="bold")
             if not points:
                 ax.text(.5, .5, "No defined observations", ha="center", transform=ax.transAxes)
             fig.legend(handles=legend, loc="lower center", ncol=len(legend), frameon=False,
-                       columnspacing=2, handletextpad=.4, fontsize=9.5)
+                       columnspacing=1, handletextpad=.25, fontsize=11)
             fig.savefig(out / f"{stem}.pdf", metadata={"CreationDate": None})
-            fig.savefig(out / f"{stem}.png", dpi=320)
+            fig.savefig(out / f"{stem}.png", dpi=360)
 
 
 # Each hex digit is one four-pixel row of a compact uppercase plotting font.

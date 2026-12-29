@@ -6,24 +6,50 @@ BlindSpec strips every function and method body from changed `.py`, `.ts`, and `
 
 By default, BlindSpec runs **`C4_prop`** (`--mode property` + Spec-Ambiguity Filter).
 
-## Benchmark Results (2×3 Live Pilot)
+## Frozen benchmark results
 
-Evaluated on 21 verified Python tasks from `princeton-nlp/SWE-bench_Verified` ∩ `IBM/TDD-Bench-Verified` ([`bench/summary.csv`](bench/summary.csv), [`bench/data/pilot_ids.txt`](bench/data/pilot_ids.txt)), using `gemini-3.5-flash-lite` across all conditions:
+The [live run](bench/gha_final/summary.csv) contains 100 issues across 15 repositories, split evenly between Python and TypeScript. All six conditions used `gemini-3.5-flash-lite`. The 600 records include errors and skips, with zero remaining HTTP 429 errors.
 
-| Condition | Blind? | Tests | Judge Filter? | Evaluated | F2P (Bug Catch) | P2F (False Positive) | Precision | Avg Prompt Tokens | Avg Runtime |
-| --- | :---: | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `C1_code_aware` | No | Unit | No | 20/21 | 25.0% (5/20) | 60.0% (12/20) | 29.4% (5/17) | 21,206 | 50.6s |
-| `C2_blind_unit` | Yes | Unit | No | 20/21 | 35.0% (7/20) | 45.0% (9/20) | 43.8% (7/16) | 5,726 | 40.1s |
-| `C3_blind_unit_property` | Yes | Unit + Prop | No | 21/21 | 23.8% (5/21) | 61.9% (13/21) | 27.8% (5/18) | 5,970 | 54.6s |
-| `C4_c1` (Code-Aware + Judge) | No | Unit | Yes | 20/21 | 20.0% (4/20) | 20.0% (4/20) | 50.0% (4/8) | 20,916 | 15.9s |
-| `C4_unit` (Blind Unit + Judge) | Yes | Unit | Yes | 20/21 | 30.0% (6/20) | 10.0% (2/20) | 75.0% (6/8) | 10,313 | 14.4s |
-| **`C4_prop` (default)** | **Yes** | **Unit + Prop** | **Yes** | **21/21** | **38.1% (8/21)** | **4.8% (1/21)** | **88.9% (8/9)** | **10,836** | **17.8s** |
+A **catch (F2P)** fails on the buggy revision and passes on the fixed revision. A **false alarm (P2F)** fails on the fixed revision, even if it also failed on the buggy one. Both rates use evaluated tasks. Precision is catches divided by catches plus false alarms. Suppressed reports contribute to the evaluated denominator only.
 
-*Notes:*
-- `C4_prop` achieves **38.1% F2P**, **4.8% P2F**, and **88.9% precision** while using **49% fewer average prompt tokens** than code-aware `C1` (10,836 vs. 21,206) and **48% fewer** than `C4_c1` (10,836 vs. 20,916).
-- Unfiltered `C3` scores lower on clean F2P than `C4_prop` because 4 tasks emitted both a real bug-catching test and a noisy false-positive test; dropping the unquoted noise flips them to clean catches (5/21 → 8/21) and cuts P2F from 61.9% → 4.8%.
-- `C4_*` runtime reflects the Judge filtering pass reusing upstream generated test outputs (paired ablation). `n=20` in `C1`/`C2`/`C4_c1`/`C4_unit` reflects 1 task where test generation/evaluation errored out.
-- This is a 21-task Python pilot; scaling across larger Python and TypeScript slices is tracked in [`bench/README.md`](bench/README.md).
+| Condition | Generation | Filter | Evaluated | F2P | P2F | Precision | Mean tokens | USD/1k |
+| --- | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `C1` | Code-aware unit | No | 93/100 | 35.5% (33/93) | 46.2% (43/93) | 43.4% (33/76) | 19,246 | 6.517 |
+| `C2` | Blind unit | No | 96/100 | 18.8% (18/96) | 42.7% (41/96) | 30.5% (18/59) | 8,478 | 3.279 |
+| `C3` | Blind unit + properties | No | 95/100 | 14.7% (14/95) | 49.5% (47/95) | 23.0% (14/61) | 9,052 | 4.231 |
+| `C4_c1` | Code-aware unit | Yes | 93/100 | 22.6% (21/93) | 16.1% (15/93) | 58.3% (21/36) | 25,694 | 8.041 |
+| `C4_unit` | Blind unit | Yes | 96/100 | 14.6% (14/96) | 6.2% (6/96) | 70.0% (14/20) | 13,658 | 4.663 |
+| `C4_prop` | Blind unit + properties | Yes | 95/100 | 9.5% (9/95) | 10.5% (10/95) | 47.4% (9/19) | 12,997 | 4.772 |
+
+- **Most catches** came from code-aware C1. Filtering C1 reduced false alarms from 43 to 15 while catches fell from 33 to 21.
+- **Highest pooled precision** came from `C4_unit`. It caught 13/49 evaluated Python issues and only 1/47 TypeScript issues. In TypeScript, `C4_c1` caught 10/45 with five false alarms, compared with 13 catches and 20 false alarms for C1.
+- **Property prompts** produced fewer pooled catches than blind unit prompts. Filtering C3 rescued three suites and lost eight catches. The CLI default remains `C4_prop`.
+- **Accounting** uses prompt plus completion tokens per evaluated task, including repairs and any judge usage. USD/1k is logged cost per 1,000 assigned tasks including errors. Completed C4 rows include their parent's usage. The 16 skipped children logged zero, with failed generation charged only to the parent. Do not sum columns to estimate run cost.
+- **Test discovery** also affected filtering. Eleven Django C1 suites had no recognized cases for the judge despite buggy-side failures. Their children consumed judge tokens and suppressed four catches and seven false alarms.
+
+See the [paper](paper/main.pdf), [statistical report](paper/stats_report.md), [paired comparisons](paper/generated/analysis.json) and [failure counts](paper/generated/failure_modes.csv). The [blinded audit](paper/audit_sample.csv) contains 214 unlabeled judgments. Keep the key and unblinded case evidence away from raters.
+
+### Reproduce from the frozen logs
+
+Run from the repository root in PowerShell with the project environment and Matplotlib/NumPy installed. These commands read saved records only. The second command regenerates the audit CSVs, so save any future human labels separately first.
+
+```powershell
+.venv\Scripts\python.exe bench/analyze_results.py --input bench/gha_final --out-dir paper/generated --mode live
+.venv\Scripts\python.exe bench/analyze_results.py --logs-dir bench/gha_final/logs/merged/tasks --out-dir paper --mode live
+.venv\Scripts\python.exe bench/verify_paper.py
+.venv\Scripts\pytest.exe -q
+```
+
+The verifier reconciles both log formats and both analysis outputs, checks paired exact p-values and extracts [case evidence](paper/generated/case_studies.json). With a TeX Live installation on PATH, build the manuscript separately.
+
+```powershell
+Push-Location paper
+pdflatex -halt-on-error main.tex
+bibtex main
+pdflatex -halt-on-error main.tex
+pdflatex -halt-on-error main.tex
+Pop-Location
+```
 
 ## Drop-In GitHub Action
 
@@ -45,48 +71,9 @@ jobs:
 
 Also supports `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (auto-detected, or set `BLINDSPEC_PROVIDER` / `BLINDSPEC_MODEL`). Optional `with:` inputs: `mode` (`property` default, or `unit`), `dry-run`, `pr-number`, `repository`, and `github-token`.
 
-## Example PR Comment
+## Example from the frozen run
 
-Output from a real `C4_prop` run on `django__django-14155` (verbatim spec quote + shrunk Hypothesis counterexample; duplicate failing tests on the same `(file, symbol, quote)` collapse into one entry):
-
-<!-- blindspec-report -->
-> ## BlindSpec Verification Report
->
-> Found **1** confirmed bug.
->
-> ### 1. `CONFIRMED_BUG` — `django/urls/resolvers.py` :: `ResolverMatch.__repr__` (2 failing test cases)
->
-> **Shrunk Counterexample:**
-> ```text
-> Failing test case: test_property_resolver_match_repr_partial(
->     # The test always failed when commented parts were varied together.
->     arg_val=0,  # or any other generated value
->     kwarg_val=0,  # or any other generated value
-> )
-> AssertionError: assert 'sample_view' in 'ResolverMatch(func=functools.partial, args=(), kwargs={}, url_name=prop_test, app_names=[], namespaces=[], route=None)'
-> ```
->
-> **Spec Quote:**
-> > When a partial function is passed as the view, the __repr__ shows the func argument as functools.partial which isn't very helpful, especially as it doesn't reveal the underlying function or arguments provided.
->
-> <details>
-> <summary>Reproducing test</summary>
->
-> ```python
-> @given(
->     arg_val=st.integers(),
->     kwarg_val=st.integers(),
-> )
-> def test_property_resolver_match_repr_partial(arg_val, kwarg_val):
->     partial_view = functools.partial(sample_view, arg_val, b=kwarg_val)
->     match = ResolverMatch(partial_view, args=(), kwargs={}, url_name='prop_test')
->     repr_str = repr(match)
->     assert isinstance(repr_str, str)
->     assert 'sample_view' in repr_str
->     assert 'ResolverMatch' in repr_str
-> ```
->
-> </details>
+In `django__django-13670` (audit A158), the blind unit test checked the two-digit year for 123 with `assert df1.y() == '23'`. The buggy revision reported `assert '3' == '23'`. The fixed revision passed. The filter retained the test after verifying the quote “dateformat.y() doesn't support years < 1000.” Both C2 and `C4_unit` scored F2P.
 
 ## Local CLI
 

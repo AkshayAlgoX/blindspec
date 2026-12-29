@@ -363,10 +363,13 @@ class MergedAnalysisTests(unittest.TestCase):
                 self.assertEqual(ar.failure_mode(dict(eval_status="error", **fields)), expected)
         fp = _make_record("1", "p", "C1", fixed_status="fail")
         self.assertEqual(ar.failure_mode(fp), "false_positive_p2f")
-        self.assertEqual(ar.failure_mode(dict(fp, fixed_out="Error: Failed to resolve import 'x'")),
-                         "sandbox_import_crash")
-        self.assertEqual(ar.failure_mode(dict(fp, fixed_out="Error: Failed to parse source for import analysis")),
-                         "syntax_error")
+        for output, diagnostic in (("Error: Failed to resolve import 'x'", "sandbox_import_crash"),
+                                   ("SyntaxError: Unexpected token", "syntax_error")):
+            scored = dict(fp, fixed_out=output)
+            self.assertEqual(ar.failure_mode(scored), "false_positive_p2f")
+            summary = ar._paper_summary({"1": {"C1": scored}}, "C1")
+            self.assertEqual(summary["evaluated_diagnostics"], {diagnostic: 1})
+            self.assertEqual(summary["failure_modes"]["false_positive_p2f"], summary["p2f_count"])
         catch = _make_record("1", "p", "C2", buggy_status="fail", buggy_out="OperationalError: SQL syntax error")
         self.assertEqual(ar.failure_mode(catch), "true_f2p")
         self.assertEqual(ar.failure_mode(_make_record("1", "p", "C3")), "pass_both")
@@ -407,7 +410,10 @@ class MergedAnalysisTests(unittest.TestCase):
             self.assertIsNone(ts["conditions"]["C1"]["precision"])
             self.assertEqual(ts["comparisons"][0]["precision"]["ci95"], [None, None])
             self.assertEqual([(c["a"], c["b"]) for c in combined["comparisons"]], list(ar.PAPER_PAIRS))
-            self.assertEqual(len(combined["comparisons"]), 6)
+            self.assertEqual(len(combined["comparisons"]), 7)
+            sig = (out / "significance_table.tex").read_text(encoding="utf-8")
+            for group in ("Combined", "Python", "TypeScript"):
+                self.assertIn(group + r" & C1 & C4\_c1 & F2P", sig)
             with (out / "failure_modes.csv").open(encoding="utf-8", newline="") as fh:
                 rows = list(csv.DictReader(fh))
             self.assertEqual(len(rows), 30)
@@ -425,6 +431,37 @@ class MergedAnalysisTests(unittest.TestCase):
                 pdf = (out / f"{stem}.pdf").read_bytes()
                 self.assertTrue(pdf.startswith(b"%PDF-") and pdf.endswith(b"%%EOF\n"))
                 self.assertTrue((out / f"{stem}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_skipped_child_has_zero_usage_and_no_evaluated_weight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._merged_fixture(root)
+            path = root / "logs/merged/all_records.jsonl"
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            child = next(r for r in rows if r["instance_id"] == "1" and r["condition"] == "C4_c1")
+            child.update(error="C1 did not complete cleanly; skipping C4_c1 filter.",
+                         prompt_tokens=0, completion_tokens=0, token_cost_usd=0)
+            summary = root / "summary.csv"
+            summary.write_text(summary.read_text().replace("C4_c1_label,2,1,1,0,1,0.002",
+                                                          "C4_c1_label,2,1,1,0,1,0.0005"))
+            path.write_text("\n".join(map(json.dumps, rows)))
+            report = ar.analyze_merged(root, root / "out", resamples=5, skip_plots=True)
+            result = report["groups"][0]["conditions"]["C4_c1"]
+            self.assertEqual(result["avg_total_tokens_eval"], 1200)
+            self.assertEqual(result["avg_token_cost_usd"], 0.0005)
+            self.assertEqual(result["avg_cost_including_failed_parents_usd"], 0.002)
+            self.assertEqual(result["failure_modes"]["parent_skipped"], 1)
+            child["prompt_tokens"] = 1
+            path.write_text("\n".join(map(json.dumps, rows)))
+            with self.assertRaisesRegex(ValueError, "Inconsistent prompt_tokens"):
+                ar.analyze_merged(root, root / "out", resamples=5, skip_plots=True)
+
+    def test_empty_judgments_are_distinct_from_skips(self):
+        child = _make_record("1", "p", "C4_c1", filter_prompt_tokens=20)
+        result = ar._paper_summary({"1": {"C4_c1": child}}, "C4_c1")
+        self.assertEqual(result["judge_usage_without_cases"], ["1"])
+        self.assertEqual(result["failure_modes"]["pass_both"], 1)
+        self.assertEqual(result["failure_modes"]["parent_skipped"], 0)
 
     def test_rejects_stale_summary_and_duplicate_pairs(self):
         with tempfile.TemporaryDirectory() as tmp:
