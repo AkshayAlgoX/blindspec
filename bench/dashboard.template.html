@@ -1,104 +1,224 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BlindSpec — Benchmark explorer</title>
+<title>BlindSpec — Regression test benchmark</title>
+<meta name="description" content="Compare 600 frozen regression test records across 100 Python and TypeScript issues. Inspect which failures survived review.">
+<meta property="og:title" content="BlindSpec · Regression test outcomes">
+<meta property="og:description" content="Why did a test that never reached its regression check earn credit? Explore two examples and all 100 benchmark issues.">
+<meta property="og:url" content="https://akshayalgox.github.io/blindspec/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://akshayalgox.github.io/blindspec/explorer.png">
+<meta property="og:image:alt" content="The same 100 issues before and after filtering, with 33 fail-to-pass results reduced to 21.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 36'%3E%3Cpath fill='%23224bec' d='M0 1h32v6H0zm0 9h40v6H0zM0 20h26v6H0zm0 9h34v6H0z'/%3E%3C/svg%3E">
 <style>
-:root{--bg:#f5f6f3;--ink:#122e37;--muted:#536a71;--line:#dbe3df;--teal:#007969;--red:#c45130;--gray:#788e9d;--mono:Consolas,monospace}
+:root{--paper:#faf9f6;--ink:#191b1b;--muted:#5d6063;--rule:#cfceca;--blue:#224bec;--orange:#ed602e;--gray:#d3d4cf;--mono:Consolas,"Liberation Mono",monospace;--serif:Georgia,"Times New Roman",serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
-header{background:#102e37;color:white}
-.wrap,main{width:min(1160px,94%);margin:auto}
-.wrap,.row,nav,.control,.legend,.heading,.pill,footer{display:flex;align-items:center;gap:14px}
-.wrap,footer,.heading{justify-content:space-between}
-.wrap{min-height:66px}.brand{font-size:23px;font-weight:700;letter-spacing:-1px;display:flex;gap:10px;align-items:center}
-nav{gap:24px}a{color:var(--teal);font-weight:600;text-decoration:none}a:hover{text-decoration:underline}
-nav a{color:white;font-size:14px}
-.version{font:13px var(--mono);padding:4px 9px;border:1px solid #53707a;color:#c0dedb;border-radius:5px;letter-spacing:0}
-h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,4.2vw,54px);letter-spacing:-.055em;line-height:1.15;margin:7px 0 10px}h2{font-size:23px;letter-spacing:-.7px}
-h3{font-size:17px}p,small{color:var(--muted)}
-.eyebrow,th{font:700 12px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
-.eyebrow{color:var(--teal)}.eyebrow:before{content:"";width:23px;height:2px;display:inline-block;background:var(--teal);vertical-align:middle;margin-right:8px}
-.hero{padding:30px 0 23px;align-items:end}.hero p{font-size:16px}.hero .pill{font:14px var(--mono);color:var(--muted);margin-bottom:4px}
-button,select,input{font:inherit;color:inherit;border:1px solid #cbd7d5;background:white;padding:10px 13px;border-radius:8px;max-width:100%}
-button,select,label{cursor:pointer}button{font-weight:600}button:hover,select:hover{border-color:var(--teal)}
-button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #f69c47;outline-offset:2px}
-.control{flex-wrap:wrap;justify-content:space-between;margin-bottom:16px}
-.group{display:inline-flex;gap:2px;border-radius:10px;padding:4px;background:#e4eae7}
-.group button{background:transparent;border:0;padding:8px 15px;font-size:14px}
-.group button:hover{background:#d6e2de}.group button[aria-pressed=true]{background:var(--ink);color:white;box-shadow:0 1px 3px #0002}
-select,input{font-size:14px;height:42px}
-#repo{width:205px}label{display:inline-flex;gap:6px;align-items:center;font-size:14px}input[type=checkbox]{accent-color:var(--teal);width:17px;height:17px}
-.panel{border:1px solid var(--line);border-radius:15px;background:#fff;box-shadow:0 3px 8px #112d3705}
-.chart{display:grid;grid-template-columns:minmax(0,1fr) 305px}
-.flow{padding:23px 28px 16px;min-width:0}
-.flow .heading{margin-bottom:12px}#n{color:var(--muted);font-size:14px}
-#flow{width:100%;display:block;overflow:visible}
-#flow text{font-family:"Segoe UI",Arial,sans-serif;fill:var(--ink)}
-#flow .num{font-weight:700;font-size:24px}
-#flow .small{font-weight:600;font-size:14px;fill:var(--muted)}
-#flow .axis{font:700 13px var(--mono);letter-spacing:1px;fill:#526a70}
-#flow path{transition:opacity .15s;cursor:pointer}
-#flow path:hover,#flow path:focus{opacity:.88;outline:none}
-.flow p{font-size:14px;padding-top:9px;border-top:1px solid var(--line)}
-aside{border-left:1px solid var(--line);padding:25px 24px;background:#fbfcfa;border-radius:0 15px 15px 0}
-.big{font-size:36px;font-weight:700;letter-spacing:-1.7px;margin:7px 0 0;line-height:1.25}
-.big span{font-weight:400;color:#92a59f;font-size:29px}
-.stats{font:14px var(--mono);margin:5px 0 18px;color:var(--muted)}
-.stat{padding:12px 0;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;font-weight:500}
-.stat strong{font-size:21px}.green{color:var(--teal)}.red{color:var(--red)}
-.link{padding:0;background:transparent;border:0;color:var(--teal);text-align:left;font-size:14px}
-.link:hover{text-decoration:underline}
-.stat button{font-size:15px}
-#hint{font-size:13px;margin-top:9px}
-#note{padding:14px 17px;border-left:3px solid var(--teal);background:#e4f1ec;color:#174e47;margin-top:14px;font-size:14px}
-section{margin-top:30px}section .heading{margin:0 0 14px;flex-wrap:wrap}
-#search{width:215px}#outcome{width:185px}
-.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
-td,th{padding:13px 18px;border-bottom:1px solid #e8edeb}th{background:#fafbf9}
-td:first-child{font-family:var(--mono);font-size:14px}td .link{font-family:inherit}
-.tag{font-size:13px;font-weight:600;color:#4a626d;background:#edf1f3;padding:4px 9px;border-radius:5px;display:inline-block}
-.H{color:#006652;background:#ddf3e9}.F{color:#a13d1e;background:#ffede5}.X{color:#765432;background:#f3efe8}
-tr:hover td{background:#fafcfa}
-#download{font-size:14px;color:var(--teal)}.legend{flex-wrap:wrap}
-footer{padding:22px 0 36px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
-dialog{color:var(--ink);width:min(580px,95%);padding:26px;border:0;border-radius:16px;box-shadow:0 18px 70px #0002}
-dialog::backdrop{background:#07252ed0}
-dialog p,dialog h3{margin:12px 0}dialog h2{overflow-wrap:anywhere}
-dialog .heading{align-items:flex-start}#close{padding:5px 10px}dialog .tag{margin:12px 0}
-#mobile{display:none}#clear{font-size:13px}
-@media(max-width:1030px){.control{justify-content:flex-start;gap:8px}.chart{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid var(--line);border-radius:0 0 15px 15px;display:grid;grid-template-columns:repeat(2,1fr);column-gap:24px}.big{font-size:30px}.hero .pill{display:none}}
-@media(max-width:700px){body{font-size:14px}.wrap,main{width:92%}.wrap{min-height:59px}.brand{font-size:19px}.version{display:none}nav{gap:12px}nav a{font-size:13px}.hero{padding:25px 0 17px}.hero p{font-size:14px}.group{width:100%}.group button{flex:1;font-size:13px;padding:8px 5px}#repo{width:100%}.row{flex-wrap:wrap}.flow,aside{padding:15px}aside{display:block}.flow .heading{display:block}.heading h2{font-size:20px}#flow{display:none}#mobile{display:block;margin-bottom:12px}.bar{display:flex;height:18px;border-radius:5px;overflow:hidden;margin:7px 0}.mobileline{display:flex;justify-content:space-between;margin:6px 0;font-size:13px}#search,#outcome{width:100%}.legend{gap:6px;width:100%}td,th{padding:12px 10px}}
-</style></head>
+body{margin:auto;width:min(1130px,91%);color:var(--ink);background:var(--paper);font:15px/1.45 Arial,sans-serif}
+h1,h2,h3,p,figure{margin:0}
+a,button,select,input{color:inherit}
+a{text-decoration-thickness:1px;text-underline-offset:4px}
+a:hover,button:hover{color:var(--blue)}
+button,input,select{font:inherit;background:transparent;border:0;padding:0;min-width:0}
+button,select,label{cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+header,nav,.row,.chartTitle,.chartHead,.tools,.views,.tabs,footer{display:flex;align-items:center}
+header,.row,.chartTitle,.chartHead,.tools,footer{justify-content:space-between}
+header{height:85px;border-bottom:2px solid}
+.brand{display:flex;align-items:center;font:700 36px/1 var(--serif);letter-spacing:-2.1px}
+.brand svg{width:41px;height:37px;margin-right:10px}
+.brand small{font:13px var(--mono);letter-spacing:0;color:var(--muted);margin:10px 0 0 12px}
+nav{gap:30px;font-size:14px}nav a{text-decoration:none}nav a:after{content:"↗";font-size:13px;margin-left:5px}
+.intro{padding:33px 0 25px;gap:14px;align-items:end}
+h1{font:normal clamp(34px,4vw,54px)/1 var(--serif);letter-spacing:-.055em}
+.intro p{margin-top:13px;color:var(--muted);font-size:16px}
+.tools{gap:18px;border-bottom:1px solid var(--ink)}
+.tabs{gap:28px}.tabs button{font-size:15px;position:relative;padding:13px 0;color:var(--muted);white-space:nowrap}
+.tabs b{font:14px var(--mono);margin-right:8px}
+.tabs [aria-pressed=true]{color:var(--blue);font-weight:600}
+.tabs [aria-pressed=true]:after{content:"";position:absolute;bottom:-1px;height:3px;background:currentColor;left:0;right:0}
+.controls,.actions{display:flex;align-items:center;gap:15px;font-size:14px}
+select,input[type=search]{border:1px solid #b7b7b0;border-radius:3px;height:35px;padding:0 9px;background:var(--paper);max-width:100%;font-size:14px}
+#repo{width:188px}
+#clear{font-size:13px;color:var(--muted);text-decoration:underline;text-underline-offset:3px}
+.views{gap:0;flex-shrink:0}.views button{display:flex;align-items:center;gap:8px;padding:8px 13px;font:14px Arial;border:1px solid #b7b7b0}
+.views button+button{border-left:none}.views [aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+.views svg{width:16px;height:16px;fill:currentColor}
+.chart{display:grid;grid-template-columns:1.38fr 1fr;gap:5%;padding:28px 0 20px;align-items:start}
+.chartTitle{font:22px var(--serif);letter-spacing:-.55px;margin-bottom:16px}
+.chartTitle code{font:13px var(--mono);color:var(--muted);letter-spacing:0}
+#matrices{display:grid;grid-template-columns:1fr 1fr;gap:10.5%}
+.matrix{display:grid;grid-template-columns:repeat(10,1fr);gap:clamp(2px,.32vw,5px)}
+.cell{aspect-ratio:1;display:block;position:relative;width:100%;background:var(--fill);border-radius:1px}
+.H{--fill:var(--blue)}.F{--fill:var(--orange)}.P{--fill:var(--gray)}.X{--fill:repeating-linear-gradient(135deg,transparent 0 3px,#acaca7 3px 4px)}
+.cell.X,.swatch.X{border:1px solid #c1c1bd}
+.cell.active{outline:2px solid var(--ink);outline-offset:2px;z-index:1;transform:scale(1.08)}
+.cell:disabled{background:none;border:1px dotted var(--rule);cursor:default}
+.cell.dim{opacity:.14}
+#flow{display:block;width:100%;margin-top:8px}
+#flow text{font:15px Arial;fill:var(--ink)}#flow .num{font:700 21px var(--mono)}#flow .axis{font:15px var(--mono)}
+#flow path{cursor:pointer}#flow path:hover,#flow path:focus{opacity:.92}
+[hidden]{display:none!important}
+#readout{font:13px/1.5 var(--mono);color:var(--muted);min-height:22px;margin-top:14px;letter-spacing:-.1px}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:15px}
+th{font-weight:400;color:var(--muted);font-size:14px}
+th,td{border-bottom:1px solid var(--rule);padding:12px 0}
+#summary :is(th,td):not(:first-child){text-align:right}
+#summary td:not(:first-child){font:18px var(--mono)}
+#summary th{padding:6px 0 14px;border-color:var(--ink)}
+#summary tr:last-child td{border:0}
+#summary tr:nth-last-child(2) td{border-color:var(--ink)}
+#summary tr:last-child td:not(:first-child){font-weight:bold}
+#summary tr:last-child td:last-child{font-size:14px}
+#summary button{display:flex;align-items:center;gap:10px}
+.swatch{display:inline-block;width:13px;height:13px;background:var(--fill);flex-shrink:0}
+#summary tr[data-k]:hover{background:#eeede8}
+#definition{font:14px/1.45 Arial;color:var(--muted);margin-top:9px}
+figcaption{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:16px 0;border-top:1px solid var(--ink);border-bottom:1px solid var(--rule);font:17px/1.5 var(--serif)}
+#changes button{font:inherit;text-decoration:underline;text-decoration-thickness:1px;text-decoration-color:#9c9c95;text-underline-offset:4px}
+#changes em{color:var(--muted);margin-right:10px}
+label{font:14px Arial;display:flex;align-items:center;gap:8px;white-space:nowrap}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--blue);margin:0}
+#note{margin:10px 0;font:15px/1.45 var(--serif);color:var(--muted)}
+#cases{padding-top:29px}
+h2{font:32px var(--serif);letter-spacing:-1px}#total{font:16px var(--mono);color:var(--muted);margin-left:5px}
+#download{border-bottom:1px solid;font-size:14px;white-space:nowrap}#download:disabled{opacity:.5}
+.scroll{overflow:auto;margin-top:15px}
+.scroll th{border-color:var(--ink)}
+.scroll :is(th,td){white-space:nowrap;padding-right:20px}
+.scroll :is(th,td):nth-last-child(-n+2){text-align:right}
+.scroll td{font:14px var(--mono)}
+.scroll td:nth-child(2){font:14px Arial;color:var(--muted)}
+.tag{display:inline-flex;align-items:center;gap:8px;font:14px var(--mono)}
+#rows tr:hover{background:#eeede8}
+#rows button{color:#143cbf}
+footer{padding:30px 0 50px;color:var(--muted);gap:20px;font-size:14px}
+dialog{width:min(630px,95%);padding:28px;color:var(--ink);background:var(--paper);border:0;border-top:5px solid var(--blue)}
+dialog::backdrop{background:#17191799}dialog h2{font:22px var(--mono);overflow-wrap:anywhere}
+#close{font-size:24px;margin-left:10px}#body>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0;border-bottom:1px solid var(--rule);padding-bottom:18px}dialog h3{font:23px var(--serif);margin-top:20px}
+dialog p{margin:10px 0}dialog pre{font:14px/1.7 var(--mono);background:#ebeae5;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
+#log{display:inline-block;margin-top:14px;color:var(--blue)}
+@media(max-width:1030px){.tools{flex-direction:column-reverse;align-items:stretch;gap:10px}.tabs{justify-content:space-between}.chart{gap:3%;grid-template-columns:1.2fr 1fr}#summary td:not(:first-child){font-size:15px}.chartTitle{font-size:19px}#summary td{padding:9px 0}#summary{font-size:14px}#matrices{gap:8%}#definition{font-size:13px}figcaption{align-items:flex-start;flex-direction:column}}
+@media(max-width:810px){.brand small{display:none}nav{gap:18px}.chart{grid-template-columns:1fr;gap:14px}#matrices{gap:10%}.actions{gap:6px;flex-wrap:wrap}.row{flex-wrap:wrap;gap:15px}#summary td{padding:8px 0}.intro{padding-top:24px}.chart{padding-top:20px}#flow text{font-size:19px}.intro p{font-size:14px}}
+@media(max-width:580px){header{height:65px}.brand{font-size:28px}.brand svg{width:30px;margin-right:6px}.brand small{display:none}nav{gap:16px;font-size:13px}nav a:last-child{display:none}.tabs{gap:12px}.tabs button{font-size:13px;white-space:normal;text-align:left}.tabs b{display:block;font-size:12px}.controls{gap:9px}.controls select{font-size:13px;padding:0 4px}#repo{width:42vw}.chartTitle{font-size:18px;flex-wrap:wrap;gap:2px;margin-bottom:10px}.chartTitle code{font-size:12px;width:100%}#readout{font-size:12px;min-height:36px}#matrices{gap:6%}.matrix{gap:2px}.views button{font-size:13px;padding:6px 10px}#flow text,#flow .axis{font-size:22px}#flow .num{font-size:23px}#summary button{gap:6px}#summary td:not(:first-child){font-size:14px}#summary tr:last-child td:last-child{font-size:12px}#summary{font-size:13px}.actions{width:100%;gap:10px}#search{width:100%}#outcome{flex:1}figcaption{font-size:16px}footer{flex-wrap:wrap}#cases{padding-top:24px}dialog{padding:20px}}
+select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23191b1b' stroke-width='1.5' fill='none'/%3E%3C/svg%3E");background-size:11px 8px;background-position:right 10px center;background-repeat:no-repeat;padding-right:31px}
+select:hover,input[type=search]:hover{border-color:var(--ink)}
+#mobileSide{display:none}
+#watch{display:inline-flex;align-items:center;gap:7px;color:var(--blue);font-weight:600}
+#watch svg{width:12px;fill:currentColor}
+#movie{width:min(92vw,63vh);padding:0;border:none;background:var(--ink);color:white}
+#movie video{width:100%;max-height:78vh;display:block}
+#movie .row{padding:9px 16px;gap:4px}
+#movie button,#close{min-width:36px;min-height:36px;font-size:22px}
+#note{display:flex;align-items:baseline;gap:8px 16px;flex-wrap:wrap}
+#note a{color:#143cbf}
+#note a:hover{color:var(--blue)}
+#note span{font:13px var(--mono);color:var(--muted)}
+#body pre{tab-size:2}
+#body details{margin-top:14px}#body summary{cursor:pointer;font-size:14px;color:#143cbf}
+#body details pre{max-height:245px;overflow:auto;font-size:13px}
+#body .tag{white-space:nowrap}
+.scroll td:first-child button{overflow-wrap:anywhere;text-align:left}
+@media(max-width:930px){
+ .scroll{overflow:visible}
+ .scroll table,.scroll tbody{display:block}
+ .scroll thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ #rows tr{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;border-top:1px solid var(--rule);padding:12px 0}
+ #rows td{padding:0;text-align:left;border:0;white-space:normal;min-width:0}
+ #rows td:first-child{grid-column:1/-1}
+ #rows td:nth-child(2){display:none}
+ #rows td:nth-child(3):before,#rows td:nth-child(4):before{content:'Before ';font:13px Arial;color:var(--muted)}
+ #rows td:nth-child(4):before{content:'After '}
+ #rows td:nth-child(5):before{content:'Repairs  '}
+ #rows td:nth-child(6):before{content:'Decisions  '}
+ #rows td:nth-child(n+5){color:var(--muted);font:13px Arial}
+ #rows td .tag{font-size:13px;gap:5px}
+ #rows button{width:100%;min-height:32px;font-size:16px}
+ #rows .swatch{width:10px;height:10px}
+}
+@media(max-width:580px){
+ .controls select{font-size:14px;padding:0 24px 0 7px;height:42px;background-position:right 6px center}
+ input[type=search],#outcome{font-size:16px;height:42px}
+ #lang{width:40%}#repo{width:auto;flex:1}
+ header nav{gap:12px;font-size:13px}
+ nav a:after{display:none}
+ #watch span{display:none}
+ #mobileSide{display:flex;border-bottom:1px solid var(--rule);margin-bottom:14px}
+ #mobileSide button{flex:1;height:42px;color:var(--muted);font:18px var(--serif)}
+ #mobileSide [aria-pressed=true]{border-bottom:2px solid var(--blue);color:var(--blue)}
+ #matrices{display:block}
+ #matrices[data-side=before]>div:last-child,#matrices[data-side=after]>div:first-child{display:none}
+ .chartTitle{display:none}
+ .matrix{gap:4px}
+ .chart{padding-top:8px}
+ .cell.active{transform:none;outline-offset:1px}
+ .intro{padding:19px 0 15px}
+ .intro p{margin-top:8px}
+ #readout{min-height:34px;margin-top:10px}
+ #changes button{line-height:2}
+ #detail .row{display:grid;grid-template-columns:1fr auto}
+ #detail h2{font-size:18px}
+ #note a{padding:7px 0}
+ .tabs button{padding:10px 0}
+}
+@media(max-width:365px){.brand{font-size:24px}.brand svg{width:23px}header nav{gap:8px;font-size:12px}.matrix{gap:3px}#rows td .tag{font-size:12px}}
+@media(forced-colors:active){select{appearance:auto}.cell,.swatch{forced-color-adjust:none}}
+</style>
+</head>
 <body>
-<header><div class="wrap"><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path d="M11 5H4v22h7M21 5h7v22h-7" stroke="#8be2c9" stroke-width="3" fill="none"/><path d="m10 16 4 4 8-9" stroke="white" stroke-width="3" fill="none"/></svg>BlindSpec <span class="version">v1.1</span></div>
-<nav><a href="https://github.com/AkshayAlgoX/blindspec/blob/v1.1-arxiv/paper/main.pdf">Paper ↗</a><a href="https://github.com/AkshayAlgoX/blindspec">GitHub ↗</a></nav></div></header>
+<header>
+<div class="brand"><svg viewBox="0 0 40 36" aria-hidden="true"><path fill="#224bec" d="M0 1h32v6H0zm0 9h40v6H0zM0 20h26v6H0zm0 9h34v6H0z"/></svg>BlindSpec<small>v1.1</small></div>
+<nav><button id="watch" aria-label="Watch 60-second case study"><svg viewBox="0 0 12 14" aria-hidden="true"><path d="M1 0v14l11-7Z"/></svg> Video <span>1:00</span></button><a href="https://github.com/AkshayAlgoX/blindspec/blob/v1.1-arxiv/paper/main.pdf">Paper</a><a href="https://github.com/AkshayAlgoX/blindspec">GitHub</a><a href="https://github.com/AkshayAlgoX/blindspec/tree/v1.1-arxiv/bench/gha_final">Raw data</a></nav>
+</header>
 <main>
-<div class="heading hero"><div><div class="eyebrow">Benchmark explorer</div><h1>What survives the filter?</h1><p>Follow the same generated suites before and after review on known-bug issues.</p></div>
-<div class="pill">100 issues · 15 repositories</div></div>
-<div class="control">
-<div class="group" id="gen" role="group" aria-label="Generator"><button data-v="C1">Code-aware</button><button data-v="C2">Body-masked</button><button data-v="C3">Masked + properties</button></div>
-<div class="group" id="lang" role="group" aria-label="Language"><button data-v="all">All</button><button data-v="python">Python</button><button data-v="typescript">TypeScript</button></div>
-<select id="repo" aria-label="Repository"></select>
-<label title="Sensitivity check for the issue containing a proposed fix"><input type="checkbox" id="exclude">Exclude MUI #35477</label>
-<button class="link" id="clear">Reset</button></div>
-<div class="panel chart">
-<div class="flow"><div class="heading"><h2 id="title"></h2><span id="n"></span></div>
-<svg viewBox="0 0 740 260" id="flow" role="group" aria-label="Select a ribbon to inspect that transition"></svg><div id="mobile"></div>
-<p id="explain">F2P means failing only on the buggy revision. P2F includes any fixed-side failure. Select a ribbon to inspect its issues.</p>
+<div class="row intro">
+ <div><h1>Regression test outcomes</h1><p id="n" aria-live="polite"></p></div>
+ <div class="views" aria-label="Chart type" role="group">
+ <button id="gridBtn" aria-pressed="true"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 0h7v7H0zm9 0h7v7H9zM0 9h7v7H0zm9 0h7v7H9z"/></svg>Issues</button>
+ <button id="flowBtn" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M0 2h4c5 0 4 12 9 12h3M0 8h16M0 14h4c5 0 4-12 9-12h3"/></svg>Flow</button>
+ </div>
 </div>
-<aside aria-live="polite"><div><div class="eyebrow">Retrospective precision</div><div class="big" id="prec"></div><div class="stats" id="fractions"></div></div><div id="changes"></div><p id="hint">Precision is F2P divided by all F2P and P2F outcomes. A dash means no flags.</p></aside></div>
-<p id="note"></p>
-<section id="cases"><div class="heading"><h2>Issue explorer <span id="total"></span></h2>
-<div class="legend"><input type="search" id="search" placeholder="Find an issue or repository" aria-label="Search issues">
+<div class="tools">
+ <div class="tabs" id="gen" role="group" aria-label="Generator">
+ <button data-v="C1"><b>C1</b>Code-aware</button><button data-v="C2"><b>C2</b>Body-masked</button><button data-v="C3"><b>C3</b>Masked + properties</button>
+ </div>
+ <div class="controls"><select id="lang" aria-label="Language"><option value="all">All languages</option><option value="python">Python</option><option value="typescript">TypeScript</option></select>
+ <select id="repo" aria-label="Repository"></select><button id="clear">Reset</button></div>
+</div>
+<figure>
+ <div class="chart">
+ <div>
+ <div id="mobileSide" role="group" aria-label="Compare the same issue positions">
+ <button aria-pressed="true" data-side="before">Before review</button>
+ <button aria-pressed="false" data-side="after">After review</button>
+ </div>
+ <div id="matrices" data-side="before">
+ <div><div class="chartTitle">Before review <code id="original"></code></div><div class="matrix" id="before" role="group" aria-label="Original suite outcomes"></div></div>
+ <div><div class="chartTitle">After review <code id="filtered"></code></div><div class="matrix" id="after" role="group" aria-label="Filtered suite outcomes"></div></div>
+ </div>
+ <svg hidden viewBox="0 0 740 310" id="flow" role="group" aria-label="Select a ribbon to inspect its issues"></svg>
+ <p id="readout"></p></div>
+ <div><table id="summary"><thead><tr><th>Outcome</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody id="totals"></tbody></table>
+ <p id="definition">Fail to pass means the suite failed only on the buggy revision. Precision is the share of all flagged suites that did so. Pass / pass includes suppressed reports.</p></div>
+ </div>
+ <figcaption><div id="changes"></div><label><input type="checkbox" id="exclude">Exclude MUI #35477</label></figcaption>
+ <p id="note"></p>
+</figure>
+<section id="cases">
+<div class="row"><h2>Issues <span id="total"></span></h2>
+<div class="actions"><input type="search" id="search" placeholder="Find repository or issue" aria-label="Search issues">
 <select id="outcome" aria-label="Outcome transition"></select><button id="download">Export CSV ↓</button></div></div>
-<div class="panel scroll"><table><thead><tr><th>Issue</th><th>Language</th><th>Before review</th><th>After review</th><th>Repairs</th><th>Decisions</th></tr></thead><tbody id="rows"></tbody></table></div></section>
-<footer><span>Frozen v1 · Gemini 3.5 Flash Lite · Exploratory results, one retained run per condition</span><a href="https://github.com/AkshayAlgoX/blindspec/tree/v1.1-arxiv/bench/gha_final">Frozen records ↗</a></footer>
+<div class="scroll"><table><thead><tr><th>Issue</th><th>Language</th><th>Before review</th><th>After review</th><th>Repairs</th><th>Decisions</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<footer><span>BlindSpec v1.1 &nbsp; / &nbsp; Frozen outcomes from Gemini 3.5 Flash Lite</span><a href="https://github.com/AkshayAlgoX/blindspec/tree/v1.1-arxiv/bench/gha_final">View frozen records ↗</a></footer>
 </main>
-<dialog id="detail"><div class="heading"><h2 id="issue"></h2><button aria-label="Close" id="close">✕</button></div><div id="body"></div><a id="log" target="_blank" rel="noopener">View frozen record ↗</a></dialog>
+<dialog id="detail" aria-labelledby="issue"><div class="row"><h2 id="issue"></h2><button aria-label="Close" id="close">×</button></div><div id="body"></div><a id="log" target="_blank" rel="noopener">View frozen record ↗</a></dialog>
+<dialog id="movie" aria-label="Two tests with the same score">
+ <div class="row"><strong>Two tests, one score</strong><button aria-label="Close video" id="stop">×</button></div>
+ <video id="player" controls playsinline preload="none"></video>
+</dialog>
 <script>
 const data=/*DATA*/;
 const $=id=>document.getElementById(id), child={C1:'C4_c1',C2:'C4_unit',C3:'C4_prop'};
-const kinds=['H','F','P'], labels={H:'F2P',F:'P2F',P:'Pass / pass',X:'Excluded'},color={H:'#008575',F:'#cf5a34',P:'#91a7b1'};
+const kinds=['H','F','P'], labels={H:'F2P',F:'P2F',P:'Pass / pass',X:'Excluded'},color={H:'#224bec',F:'#ed602e',P:'#b6b6b0'};
 const cap=x=>x[0].toUpperCase()+x.slice(1), sum=(a,test)=>a.filter(test).length;
 let gen='C1',lang='all',subset=[],visible=[];
 function scope(){
@@ -110,21 +230,22 @@ function filter(v){
 }
 function draw(pairs){
  const n=pairs.length,x=151,w=438,unit=177/(n||1),pos=[{},{}],count=[{},{}];
- let svg='',small='';const ribbons=[];
+ let svg='';const ribbons=[];
  for(let i=0;i<2;i++){
-  let y=36,edge=i?740:0,anchor=i?'end':'start';
+  let y=52,edge=i?740:0,anchor=i?'end':'start';
   const name=i?'AFTER · '+child[gen]:'BEFORE · '+gen;
   svg+='<text class="axis" x="'+edge+'" y="16" text-anchor="'+anchor+'">'+name+'</text>';
-  small+='<b>'+name+'</b><div class="bar">';
+
   for(const k of kinds){
    const v=count[i][k]=sum(pairs,p=>p[i]===k),h=v*unit;
    pos[i][k]=y;
    const cy=y+h/2;
    svg+='<rect x="'+(i?x+w:x-9)+'" y="'+y+'" width="9" height="'+Math.max(1,h)+'" fill="'+color[k]+'"/>'+
    '<text x="'+edge+'" y="'+(cy+6)+'" text-anchor="'+anchor+'"><tspan class="small">'+labels[k]+' </tspan><tspan class="num">'+v+'</tspan></text>';
-   small+='<span style="background:'+color[k]+';width:'+v*100/(n||1)+'%"></span>';y+=h+20;
+   y+=h+28;
+
   }
-  small+='</div><div class="mobileline">'+kinds.map(k=>'<span>'+labels[k]+' <b>'+count[i][k]+'</b></span>').join('')+'</div>';
+
  }
  for(const a of kinds)for(const b of kinds){
   const amount=sum(pairs,p=>p[0]===a&&p[1]===b);if(!amount)continue;
@@ -135,52 +256,138 @@ function draw(pairs){
   pos[0][a]+=h;pos[1][b]+=h;
  }
  svg+=ribbons.sort((a,b)=>b[0]-a[0]).map(r=>r[1]).join('');
- $('flow').innerHTML=svg;$('mobile').innerHTML=small;
+ $('flow').innerHTML=svg;
  $('flow').querySelectorAll('path').forEach(el=>{el.onclick=()=>filter(el.dataset.pair);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.onclick()}}});
  return count;
 }
 
+
+const names={H:'Fail to pass',F:'Fails on fix',P:'Pass / pass',X:'Excluded'};
+const swatch=k=>'<i class="swatch '+k+'" aria-hidden="true"></i>';
+const fmt=x=>x>0?'+'+x:String(x).replace('-','−');
+const pct=x=>Number.isFinite(x)?x.toFixed(1)+'%':'—';
+const status=r=>r[gen][0]+r[gen][1];
+const rank=r=>'HFPX'.indexOf(r[gen][0]);
+let showFlow=false;
+function caption(){
+ $('readout').textContent=showFlow?'Select a ribbon to see its issues.':matchMedia('(max-width:580px)').matches?'Switch views to compare the same positions. Tap any issue for details.':'One square per issue, same position in both grids. Select a square for details.';
+}
+function setView(flow){
+ showFlow=flow;
+ $('matrices').hidden=flow;
+ $('mobileSide').hidden=flow;
+ $('flow').toggleAttribute('hidden',!flow);
+ $('gridBtn').setAttribute('aria-pressed',!flow);
+ $('flowBtn').setAttribute('aria-pressed',flow);
+ caption();
+}
+$('gridBtn').onclick=()=>setView(false);
+$('flowBtn').onclick=()=>setView(true);
+function setSide(side){
+ $('matrices').dataset.side=side;
+ for(const el of $('mobileSide').children)el.setAttribute('aria-pressed',el.dataset.side===side);
+}
+for(const el of $('mobileSide').children)el.onclick=()=>setSide(el.dataset.side);
+matchMedia('(max-width:580px)').addEventListener('change',caption);
+function grid(){
+ const ordered=[...subset].sort((a,b)=>rank(a)-rank(b));
+ $('original').textContent=gen;$('filtered').textContent=child[gen];
+ for(const [side,el] of [$('before'),$('after')].entries()){
+  el.replaceChildren();
+  for(const [i,r] of ordered.entries()){
+   const [a,b]=r[gen],btn=document.createElement('button');
+   btn.className='cell '+r[gen][side];btn.dataset.i=i;
+   const text=r.id+'   '+labels[a]+' → '+labels[b];
+   btn.setAttribute('aria-label',text);
+   btn.tabIndex=i===0?0:-1;
+   btn.onmouseenter=btn.onfocus=()=>{
+    $('readout').textContent=text;
+    for(const m of [$('before'),$('after')])m.children[i].classList.add('active');
+   };
+   btn.onmouseleave=btn.onblur=()=>{
+    caption();
+    for(const m of [$('before'),$('after')])m.children[i]?.classList.remove('active');
+   };
+   btn.onkeydown=e=>{
+    const step={ArrowUp:-10,ArrowDown:10,ArrowLeft:-1,ArrowRight:1}[e.key];
+    if(!step)return;
+    e.preventDefault();const target=el.children[i+step];
+    if(target&&!target.disabled){btn.tabIndex=-1;target.tabIndex=0;target.focus()}
+   };
+   btn.onclick=()=>detail(r);
+   el.append(btn)
+  }
+  if(!ordered.length)el.textContent='No issues in this selection.';
+ }
+ caption()
+}
+function summary(){
+ const count=(i,k)=>sum(subset,r=>r[gen][i]===k);
+ const precision=i=>100*count(i,'H')/(count(i,'H')+count(i,'F'));
+ const a=precision(0),b=precision(1);
+ const diff=Number.isFinite(b-a)?fmt(+(b-a).toFixed(1))+' pp':'—';
+ $('totals').innerHTML=Object.entries(names).map(([k,name])=>{
+  const x=count(0,k),y=count(1,k);
+  return '<tr data-k="'+k+'"><td><button>'+swatch(k)+name+'</button></td><td>'+x+'</td><td>'+y+'</td><td>'+fmt(y-x)+'</td></tr>';
+ }).join('')+'<tr><td>Precision</td><td>'+pct(a)+'</td><td>'+pct(b)+'</td><td>'+diff+'</td></tr>';
+ for(const tr of $('totals').querySelectorAll('[data-k]')){
+  tr.onmouseenter=()=>document.querySelectorAll('.cell').forEach(el=>el.classList.toggle('dim',!el.classList.contains(tr.dataset.k)));
+  tr.onmouseleave=()=>document.querySelectorAll('.cell').forEach(el=>el.classList.remove('dim'));
+  tr.querySelector('button').onclick=()=>filter('before'+tr.dataset.k);
+  tr.querySelector('button').title='See original suites with this outcome';
+ }
+ $('definition').textContent='Fail to pass (F2P) means only the buggy revision failed. Precision is the share of flagged suites that meet this criterion. Pass / pass includes suppressed reports.';
+}
 function render(){
- for(const group of ['gen','lang'])$(group).querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===(group==='gen'?gen:lang)));
+ $('gen').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===gen));
  const repo=$('repo').value;
  subset=data.filter(r=>(lang==='all'||r.lang===lang)&&(!repo||repo===r.repo)&&(!$('exclude').checked||r.id!=='mui__material-ui-35477'));
- const pairs=subset.map(r=>r[gen].slice(0,2).join('')).filter(p=>p!=='XX');
- $('title').textContent=gen+' → '+child[gen];$('n').textContent=pairs.length+' / '+subset.length+' evaluated · '+(subset.length-pairs.length)+' excluded';
- const counts=draw(pairs);
- $('prec').innerHTML=counts.map(m=>m.H+m.F?(100*m.H/(m.H+m.F)).toFixed(1)+'%':'—').join(' <span>→</span> ');
- $('fractions').textContent=counts.map(m=>m.H+' / '+(m.H+m.F)).join('  →  ')+' flags';
- const options=[new Option('All transitions','')];
- for(const p of [...new Set(subset.map(r=>r[gen].slice(0,2).join('')))].sort()){
+ const pairs=subset.map(status).filter(p=>p!=='XX');
+ const repos=new Set(subset.map(r=>r.repo)).size;
+ $('n').textContent=pairs.length+' of '+subset.length+(subset.length===1?' known-bug issue':' known-bug issues')+' evaluated '+(repos===1?'in one repository.':'across '+repos+' repositories.');
+ grid();draw(pairs);summary();
+ const options=[new Option('All outcomes','')];
+ for(const p of [...new Set(subset.map(status))].sort()){
   options.push(new Option(p==='XX'?'Excluded':labels[p[0]]+' → '+labels[p[1]],p));
  }
- $('changes').replaceChildren();
- for(const [v,label,cls,test] of [['lost','F2P lost','red',p=>p[0]==='H'&&p[1]!=='H'],['gain','F2P gained','green',p=>p[0]!=='H'&&p[1]==='H'],['removed','P2F removed','green',p=>p[0]==='F'&&p[1]!=='F']]){
-  const n=sum(pairs,test);options.push(new Option(label,v));
-  const line=document.createElement('div');line.className='stat';
-  line.innerHTML='<button class="link">'+label+' ↘</button><strong class="'+cls+'">'+n+'</strong>';
-  line.firstChild.onclick=()=>filter(v);$('changes').append(line);
- }
+ for(const [k,label] of Object.entries(names))options.push(new Option('Before · '+label,'before'+k));
+ const lost=sum(pairs,p=>p[0]==='H'&&p[1]!=='H'),gain=sum(pairs,p=>p[0]!=='H'&&p[1]==='H'),removed=sum(pairs,p=>p[0]==='F'&&p[1]!=='F');
+ options.push(new Option('F2P lost','lost'),new Option('F2P gained','gain'),new Option('P2F removed','removed'));
  $('outcome').replaceChildren(...options);$('search').value='';
- let note='A suite can distinguish revisions for the wrong reason. Select Body-masked and search for 13877 to inspect a SymPy test that failed before its regression check.';
- if(lang==='typescript'||repo.startsWith('mui/')||gen==='C2')
-  note='The only TypeScript F2P for C2 and C4_unit came from MUI #35477. Its issue included a proposed solution diff. Toggle the exclusion to check sensitivity.';
- if(gen==='C3')note='The property prompt regenerates the whole suite. A fail-to-pass result can come from an ordinary test. In the full sample, search for 5014 to inspect a Flask suite rescue.';
- if(gen==='C2'&&lang==='python')note='Search for 13877 to see why a missing name can produce an F2P result. Compare it with the two-digit year check in 13670.';
- if(gen==='C1'&&lang==='typescript')note='In the full TypeScript sample, none of the 15 P2F removals came from quote rejection. Three F2P results were also lost.';
- if(gen==='C1'&&(lang==='python'||repo==='django/django'))note='Eleven Django suites had no recognized failure cases. Suppression after failed discovery explains seven of the 13 Python P2F removals.';
- if(repo)note='Small repository slices can have very few flags. Pass / pass after review includes suppressed reports. Exclusions have no score.';
- if($('exclude').checked)note='Sensitivity view · MUI #35477 is excluded wherever present. Its issue included a proposed solution diff. The frozen records are unchanged.';
- if(!pairs.length)note='No evaluated pairs in this selection. Exclusions carry no score. Reset to return to all issues.';
- $('note').textContent=note;table()
+ $('changes').innerHTML='<em>Review</em><button data-v="removed">'+removed+' fixed-side failures removed</button>, <button data-v="lost">'+lost+' F2P lost</button>, <button data-v="gain">'+gain+' F2P gained</button>.';
+ $('changes').querySelectorAll('button').forEach(b=>b.onclick=()=>filter(b.dataset.v));
+ const traces=[
+  ['sympy__sympy-13877','C2','SymPy #13877','An undefined name stopped the test before the regression check.'],
+  ['pallets__flask-5014','C3','Flask #5014','Removing one property exposed the empty-name regression.'],
+  ['mui__material-ui-35477','C2','MUI #35477','The only TypeScript F2P for C2 had a proposed fix in its issue description.'],
+  ['django__django-13670','C2','Django #13670','The year 123 was formatted as 3 instead of 23.']
+ ];
+ const available=traces.filter(([id])=>subset.some(r=>r.id===id));
+ $('note').replaceChildren();
+ if(available.length){
+  const title=document.createElement('span');
+  title.textContent='Inspect a trace';
+  $('note').append(title);
+  for(const [id,c,name,description] of available){
+   const link=document.createElement('a');
+   link.textContent=name+' ('+c+')';
+   link.href='#'+c+'/'+id;
+   link.title=description;
+   $('note').append(link);
+  }
+ }else $('note').textContent='A passing fix alone cannot establish that a failure reproduced the reported defect.';
+ if($('exclude').checked)$('note').textContent='MUI #35477 included a proposed solution diff. This view excludes that issue wherever it would appear.';
+ if(!pairs.length)$('note').textContent='No evaluated pairs in this selection. Exclusions carry no score.';
+ table()
 }
-const badge=k=>'<span class="tag '+k+'">'+labels[k]+'</span>';
+const badge=k=>'<span class="tag '+k+'">'+swatch(k)+labels[k]+'</span>';
 function table(){
  const query=$('search').value.toLowerCase().trim(),s=$('outcome').value;
  visible=subset.filter(r=>{
   const [a,b]=r[gen],match={lost:a==='H'&&b!=='H',gain:a!=='H'&&b==='H',removed:a==='F'&&b!=='F'};
-  return (r.id+' '+r.repo).toLowerCase().includes(query)&&(!s||s===a+b||match[s]);
+  return (r.id+' '+r.repo).toLowerCase().includes(query)&&(!s||s===a+b||s==='before'+a||match[s]);
  });
- $('total').textContent='· '+visible.length;$('download').disabled=!visible.length;
+ $('total').textContent=visible.length;$('download').disabled=!visible.length;
  $('rows').innerHTML=visible.map((r,i)=>{
   const [a,b,,,repairs,decisions]=r[gen];
   return '<tr><td><button class="link" data-index="'+i+'">'+r.id+'</button></td><td>'+cap(r.lang)+'</td><td>'+badge(a)+'</td><td>'+badge(b)+'</td><td>'+repairs+'</td><td>'+decisions+'</td></tr>';
@@ -196,24 +403,77 @@ const notes={
 };
 function detail(r){
  const [a,b,bug,fixed,repairs,judged,confirmed]=r[gen];
- $('issue').textContent=r.id;
- $('body').innerHTML='<div>'+gen+' '+badge(a)+' → '+child[gen]+' '+badge(b)+'</div><h3>Original suite</h3><p>Buggy revision · '+bug+' &nbsp; / &nbsp; Fixed revision · '+fixed+'</p><p>'+repairs+' repairs · '+judged+' decisions · '+confirmed+' confirmed cases</p>';
+ const quantity=(n,word)=>n+' '+word+(n===1?'':'s');
+ $('issue').textContent=r.repo+' #'+r.id.split('-').at(-1);
+ $('body').innerHTML='<div>'+gen+' '+badge(a)+' → '+child[gen]+' '+badge(b)+'</div><h3>Original suite</h3><p>Buggy revision · '+bug+' &nbsp; / &nbsp; Fixed revision · '+fixed+'</p><p>'+quantity(repairs,'repair')+' · '+quantity(judged,'decision')+' · '+quantity(confirmed,'confirmed case')+'</p>';
  const text=document.createElement('p');text.textContent=notes[r.id+':'+gen]||notes[r.id]||(a==='X'?'The pair has no scored outcome.':b==='P'?'No report after review. The pass / pass label includes suppression.':'Revision outcomes alone cannot validate a reproducer. Inspect the execution evidence before drawing conclusions.');
  $('body').append(text);
+ const evidence=r[gen][7];
+ if(evidence){
+  const snippet=document.createElement('pre');
+  snippet.textContent=evidence.excerpt;
+  $('body').append(snippet);
+  for(const [field,label] of [['test','Generated test'],['buggy','Buggy run'],['fixed','Fixed run']]){
+   const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');
+   summary.textContent=label;
+   pre.textContent=evidence[field];
+   details.append(summary,pre);
+   $('body').append(details);
+  }
+ }
  $('log').href='https://github.com/AkshayAlgoX/blindspec/blob/v1.1-arxiv/bench/gha_final/logs/merged/tasks/'+encodeURIComponent(r.id)+'.jsonl';
- $('detail').showModal()
+ if(!$('detail').open)$('detail').showModal();
+ $('detail').scrollTop=0;
+ replaceHash(gen+'/'+r.id)
 }
 $('rows').onclick=e=>{if(e.target.dataset.index!==undefined)detail(visible[+e.target.dataset.index])};
 $('close').onclick=()=>$('detail').close();
 $('download').onclick=()=>{
  const lines=[['issue','language','before','after','before_score','after_score','buggy','fixed','repairs','decisions','confirmed']];
- for(const r of visible){const [a,b,...other]=r[gen];lines.push([r.id,r.lang,gen,child[gen],labels[a],labels[b],...other])}
+ for(const r of visible){const [a,b,...other]=r[gen].slice(0,7);lines.push([r.id,r.lang,gen,child[gen],labels[a],labels[b],...other])}
  const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([lines.map(x=>x.join(',')).join('\r\n')],{type:'text/csv'}));link.download='blindspec-'+gen+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);
 };
 $('search').oninput=table;$('outcome').onchange=table;
 $('repo').onchange=render;$('exclude').onchange=render;
 $('gen').querySelectorAll('button').forEach(b=>b.onclick=()=>{gen=b.dataset.v;render()});
-$('lang').querySelectorAll('button').forEach(b=>b.onclick=()=>{lang=b.dataset.v;scope();render()});
-$('clear').onclick=()=>{gen='C1';lang='all';$('exclude').checked=false;scope();render()};
-scope();render();
+$('lang').onchange=()=>{lang=$('lang').value;scope();render()};
+$('clear').onclick=()=>{gen='C1';lang='all';$('lang').value=lang;setView(false);setSide("before");$('exclude').checked=false;scope();render()};
+function replaceHash(value){
+ const hash=value?'#'+value:'';
+ if(location.hash!==hash)history.replaceState(null,'',location.href.split('#')[0]+hash);
+}
+function watch(){
+ const video=$('player');
+ if(!video.hasAttribute('src'))video.src='blindspec-demo.mp4';
+ if(!$('movie').open)$('movie').showModal();
+ replaceHash('video');
+ video.play().catch(()=>{ /* Native controls remain available if autoplay is blocked. */ });
+}
+$('watch').onclick=watch;
+$('stop').onclick=()=>$('movie').close();
+$('movie').onclose=()=>{
+ $('player').pause();
+ if(location.hash==='#video')replaceHash('');
+};
+$('detail').onclose=()=>{if(location.hash!=='#video')replaceHash('')};
+function fromHash(){
+ const target=location.hash.slice(1);
+ if(target!=='video'&&$('movie').open)$('movie').close();
+ if(target==='video'){
+  if($('detail').open)$('detail').close();
+  watch();return;
+ }
+ const [generator,id]=target.split('/');
+ const issue=data.find(r=>r.id===id);
+ if(!issue||!Object.hasOwn(child,generator)){
+  if($('detail').open)$('detail').close();
+  return;
+ }
+ if(!subset.includes(issue))$('clear').click();
+ gen=generator;
+ render();
+ detail(issue);
+}
+window.addEventListener('hashchange',fromHash);
+scope();render();fromHash();
 </script></body></html>

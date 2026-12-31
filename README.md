@@ -1,14 +1,18 @@
 # BlindSpec
 
-**How much source code does a regression test generator need?**
+**Can a generated test pass the benchmark without reaching the bug?**
+
+[A SymPy test failed on an undefined name](https://akshayalgox.github.io/blindspec/#C2/sympy__sympy-13877) before it reached the regression check. [A Django test exposed a missing digit](https://akshayalgox.github.io/blindspec/#C2/django__django-13670). Both earned the same fail-to-pass score. You can inspect the generated code and both execution logs for each case.
 
 BlindSpec compares three prompting pipelines on **100 known-bug issues across 15 repositories**. Code-aware suites distinguished the revisions on **33 of 93** evaluated issues. Filtering reduced fixed-side failures from **43 to 15** and fail-to-pass results from **33 to 21**.
 
-[Watch the 60-second walkthrough](https://raw.githubusercontent.com/AkshayAlgoX/blindspec/main/docs/blindspec-demo.mp4) · [Download the interactive dashboard](https://github.com/AkshayAlgoX/blindspec/raw/refs/heads/main/docs/blindspec-explorer.zip) · [Read the paper](paper/main.pdf) · [Inspect frozen records](bench/gha_final/)
+[Explore all 100 issues](https://akshayalgox.github.io/blindspec/) · [Watch the 60-second video](https://akshayalgox.github.io/blindspec/blindspec-demo.mp4) · [Read the paper](paper/main.pdf) · [Inspect frozen records](bench/gha_final/)
 
-[![BlindSpec dashboard showing how suites change after review](docs/explorer.png)](https://github.com/AkshayAlgoX/blindspec/raw/refs/heads/main/docs/blindspec-explorer.zip)
+[![BlindSpec dashboard comparing the same 100 issues before and after review](docs/explorer.png)](https://akshayalgox.github.io/blindspec/)
 
-Extract the downloaded ZIP and open `index.html` in a browser, or open [the local copy](docs/index.html) after cloning. The dashboard works offline. Select **Body-masked → TypeScript**, then **Exclude MUI #35477** to see why the single F2P disappears. For a false catch, select **Body-masked → Python** and search for `13877`. Select a ribbon or transition to see the matching issues and export them as CSV.
+Each square represents one issue. Select a square to inspect it. On a phone, switch between **Before** and **After**. Try **Body-masked → TypeScript**, then check **Exclude MUI #35477** to see why the only fail-to-pass result disappears. In **Flow**, select a ribbon to list the corresponding issues and export them as CSV.
+
+For offline use, [download the explorer and video](https://github.com/AkshayAlgoX/blindspec/raw/refs/heads/main/docs/blindspec-explorer.zip), extract the ZIP and open `index.html`.
 
 ## How BlindSpec works
 
@@ -101,7 +105,7 @@ See the [paper](paper/main.pdf), [statistical report](paper/stats_report.md), [p
 .venv\Scripts\python.exe bench/build_phase1.py --review
 ```
 
-The first command checks the explorer against the frozen summary and builds a standalone HTML file. The second creates [a separate 12-suite review packet](docs/review-protocol.md) under `bench/logs/review/`. Share only `review.html` with raters. The private key, model judgments and fixed-side results stay outside the form. This exercise leaves the paper's original audit unchanged.
+The first command checks the explorer against the frozen summary and rebuilds the HTML and packages it with the demo video for offline use. The second creates [a separate 12-suite review packet](docs/review-protocol.md) under `bench/logs/review/`. Share only `review.html` with raters. The private key, model judgments and fixed-side results stay outside the form. This exercise leaves the paper's original audit unchanged.
 
 ### Reproduce from the frozen logs
 

@@ -14,18 +14,31 @@ def test_public_dashboard_matches_frozen_logs(monkeypatch, tmp_path):
     (tmp_path / "bench").mkdir()
     template = "bench/dashboard.template.html"
     (tmp_path / template).write_bytes((ROOT / template).read_bytes())
+    video = "docs/blindspec-demo.mp4"
+    (tmp_path / "docs").mkdir()
+    (tmp_path / video).write_bytes((ROOT / video).read_bytes())
     monkeypatch.setattr(build, "ROOT", tmp_path)
     build.dashboard(tasks)
     page = (tmp_path / "docs/index.html").read_text(encoding="utf8")
     assert page == (ROOT / "docs/index.html").read_text(encoding="utf8")
     with ZipFile(ROOT / "docs/blindspec-explorer.zip") as bundle:
-        assert bundle.namelist() == ["index.html"]
+        assert bundle.namelist() == ["index.html", "blindspec-demo.mp4"]
+        assert bundle.read("blindspec-demo.mp4") == (ROOT / video).read_bytes()
         assert bundle.read("index.html").decode() == page
     rows, _ = json.JSONDecoder().raw_decode(page.split("const data=", 1)[1])
     assert len(rows) == 100
     for row in rows:
         assert set(row) == {"id", "repo", "lang", *build.PAIRS}
         for parent, child in build.PAIRS.items():
+            if (row["id"], parent) in build.EXAMPLES:
+                evidence = row[parent][7]
+                source = tasks[row["id"]][parent]
+                assert evidence["test"] == source["test_code"]
+                assert evidence["buggy"] == source["buggy_out"]
+                assert evidence["fixed"] == source["fixed_out"]
+                assert evidence["excerpt"].splitlines()[-1] in evidence["buggy"]
+            else:
+                assert len(row[parent]) == 7
             for i, cond in enumerate((parent, child)):
                 r = tasks[row["id"]][cond]
                 expected = ("X" if r["eval_status"] != "ok" else "H" if r["f2p_catch"]

@@ -12,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 LOG = ROOT / "bench/gha_final/logs/merged/all_records.jsonl"
 PAIRS = {"C1": "C4_c1", "C2": "C4_unit", "C3": "C4_prop"}
 SEED = "BlindSpec/v1.1/diagnostic/01"
+EXAMPLES = {
+    ("sympy__sympy-13877", "C2"): ([12, 15, 16], "NameError: name 'S' is not defined"),
+    ("django__django-13670", "C2"): ([10], "AssertionError: assert '3' == '23'"),
+    ("pallets__flask-5014", "C3"): ([10, 11], "Failed: DID NOT RAISE <class 'ValueError'>"),
+}
 
 
 def records():
@@ -89,6 +94,14 @@ def dashboard(tasks):
             assert (outcome(p) == "X") == (outcome(q) == "X")
             row[c] = [outcome(p), outcome(q), p["buggy_status"], p["fixed_status"],
                       p["repair_attempts"], len(q["judge_details"]), q["n_confirmed_tests"]]
+            if (iid, c) in EXAMPLES:
+                numbers, failure = EXAMPLES[iid, c]
+                assert failure in p["buggy_out"]
+                lines = p["test_code"].splitlines()
+                excerpt = [f"{n:2}   {lines[n-1].split('  #')[0].strip()}" for n in numbers]
+                row[c].append({"excerpt": "\n".join(excerpt) + "\n\n" + failure,
+                               "test": p["test_code"], "buggy": p["buggy_out"],
+                               "fixed": p["fixed_out"]})
         rows.append(row)
     with (LOG.parents[2] / "summary.csv").open(encoding="utf-8-sig", newline="") as f:
         for s in csv.DictReader(f):
@@ -105,7 +118,8 @@ def dashboard(tasks):
     render("dashboard.template.html", page, rows)
     # GitHub serves raw HTML as text. Offer a reproducible download for offline use.
     with zipfile.ZipFile(page.with_name("blindspec-explorer.zip"), "w") as archive:
-        archive.writestr(zipfile.ZipInfo(page.name), page.read_bytes(), zipfile.ZIP_DEFLATED)
+        for asset in (page, page.with_name("blindspec-demo.mp4")):
+            archive.writestr(zipfile.ZipInfo(asset.name), asset.read_bytes(), zipfile.ZIP_DEFLATED)
 
 
 if __name__ == "__main__":
