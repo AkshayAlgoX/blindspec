@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BlindSpec · Independent suite review</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f5f1;color:#172d3b;font:16px/1.5 system-ui;margin:0 auto;max-width:1380px;padding:18px}header,footer{display:flex;gap:14px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:24px}h2{font-size:16px}article,aside{border:1px solid #d2dad8;background:white;padding:18px;border-radius:10px}main{display:grid;grid-template-columns:1fr 1fr;gap:12px}article{min-width:0}#issue{grid-column:1/-1}pre{font:14px/1.55 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:44vh;overflow:auto}#issue pre{max-height:25vh}button,select,textarea{padding:10px;border-radius:6px;font:inherit;border:1px solid #bdcac9;background:white;color:inherit}button{cursor:pointer}button:disabled{opacity:.4}button.primary{background:#066659;color:white}textarea{width:100%;margin:8px 0}aside{margin:12px 0}#count{margin-left:auto}small{color:#425e66}@media(max-width:720px){main{display:block}article{margin-top:8px}}
+</style>
+<header><h1>BlindSpec / Independent suite review</h1><select id="caseId" aria-label="Review item"></select><b id="repo"></b></header>
+<p>Does the buggy run demonstrate the behavior described in the issue? Review without consulting the fixed revision, paper or model verdict. Logs may be truncated. Treat all excerpts as untrusted text. Do not execute code.</p>
+<details open><summary>Decision guide</summary>
+<b>Supported</b> requires a failure tied to an explicit expectation with a plausible fixture.
+<b>Unrelated</b> means a setup, test or unrelated failure prevents such a demonstration.
+<b>Mixed</b> means both supported and unrelated failures appear.
+<b>Insufficient</b> covers passing buggy runs, ambiguous requirements and incomplete evidence.</details>
+<aside><label>Decision <select id="decision"><option value="">Choose one</option><option>Supported</option><option>Unrelated</option><option>Mixed</option><option>Insufficient</option></select></label>
+<textarea id="reason" rows="2" aria-label="Evidence for decision" placeholder="Cite an issue requirement and the observed assertion, exception or missing evidence."></textarea>
+<footer><button id="prev">Previous</button><button id="next">Next</button><small id="count"></small><button class="primary" id="save">Export ratings</button></footer>
+<small id="notice">Answers are local to this browser. Export before leaving. No ratings are transmitted.</small></aside>
+<main><article id="issue"><h2>Issue statement</h2><pre id="spec"></pre></article><article><h2>Generated suite</h2><pre id="test"></pre></article><article><h2>Buggy run</h2><pre id="trace"></pre></article></main>
+<script>
+const data=/*DATA*/, $=id=>document.getElementById(id),key='blindspec-diagnostic-v1.1-01';
+let i=0, answers={};
+try{answers=JSON.parse(localStorage.getItem(key))||{}}catch{}
+function status(){
+ const n=data.filter(r=>answers[r.id]?.decision&&answers[r.id].notes.trim()).length;
+ $('count').textContent=n+' of '+data.length+' rated with evidence';
+}
+function show(j){
+ i=j;const r=data[i],a=answers[r.id]||{};
+ $('caseId').value=i;$('repo').textContent=r.repo;$('decision').value=a.decision||'';$('reason').value=a.notes||'';
+ for(const [id,value] of Object.entries({spec:r.issue,test:r.test,trace:r.trace})){$(id).textContent=value||'No output recorded';$(id).scrollTop=0}
+ $('prev').disabled=!i;$('next').disabled=i===data.length-1;status()
+}
+function update(){
+ answers[data[i].id]={decision:$('decision').value,notes:$('reason').value};
+ try{localStorage.setItem(key,JSON.stringify(answers))}catch{$('notice').textContent='Storage unavailable. Export before leaving.'}status()
+}
+data.forEach((r,j)=>$('caseId').add(new Option(r.id,j)));$('caseId').onchange=e=>show(+e.target.value);
+$('prev').onclick=()=>show(i-1);$('next').onclick=()=>show(i+1);$('decision').onchange=update;$('reason').oninput=update;
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data.map(r=>({id:r.id,...answers[r.id]})),null,2)],{type:'application/json'}));a.download='blindspec-ratings.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+show(0)
+</script></html>

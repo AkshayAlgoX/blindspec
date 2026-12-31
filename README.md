@@ -1,10 +1,59 @@
 # BlindSpec
 
-**Generate regression tests from issue text and selected code context, then review failures against the specification.**
+**How much source code does a regression test generator need?**
+
+BlindSpec compares three prompting pipelines on **100 known-bug issues across 15 repositories**. Code-aware suites distinguished the revisions on **33 of 93** evaluated issues. Filtering reduced fixed-side failures from **43 to 15** and fail-to-pass results from **33 to 21**.
+
+[Watch the 60-second walkthrough](https://raw.githubusercontent.com/AkshayAlgoX/blindspec/main/docs/blindspec-demo.mp4) · [Download the interactive dashboard](https://github.com/AkshayAlgoX/blindspec/raw/refs/heads/main/docs/blindspec-explorer.zip) · [Read the paper](paper/main.pdf) · [Inspect frozen records](bench/gha_final/)
+
+[![BlindSpec dashboard showing how suites change after review](docs/explorer.png)](https://github.com/AkshayAlgoX/blindspec/raw/refs/heads/main/docs/blindspec-explorer.zip)
+
+Extract the downloaded ZIP and open `index.html` in a browser, or open [the local copy](docs/index.html) after cloning. The dashboard works offline. Select **Body-masked → TypeScript**, then **Exclude MUI #35477** to see why the single F2P disappears. For a false catch, select **Body-masked → Python** and search for `13877`. Select a ribbon or transition to see the matching issues and export them as CSV.
+
+## How BlindSpec works
+
+```mermaid
+flowchart LR
+    I["Issue + reference change"] --> L["Localize files and symbols"]
+    L --> A["C1 · Buggy source"]
+    L --> M["Mask function bodies"]
+    M --> B["C2 · Unit prompt"]
+    M --> C["C3 · Unit + property prompt"]
+    A --> T["Validate generated suite"]
+    B --> T
+    C --> T
+    T --> R["Run on buggy and fixed revisions"]
+    R --> S["Score original suite"]
+    R --> F["Review buggy-side failures"]
+    F --> U["Score filtered child"]
+```
 
 BlindSpec uses `tree-sitter` to mask function and method bodies in changed Python, TypeScript and TSX files. It can request ordinary tests and Hypothesis or `fast-check` properties. The benchmark uses **body-masked, reference-localized prompting** for `C2` and `C3`. This experimental context-reduction policy provides **no confidentiality boundary**. Issue text, executable module code, reference-derived file and symbol hints, and repair diagnostics can expose implementation details to the model. Review inputs before using a hosted provider.
 
 By default, BlindSpec runs **`C4_prop`** (`--mode property` plus the Spec-Ambiguity Filter). The judge reviews failures and a deterministic check looks for a supporting quote in the specification or retained documentation. A matching quote establishes where the text came from. It cannot prove an assertion follows from it.
+
+<details>
+<summary>How does the composite filter decide what to report?</summary>
+
+```mermaid
+flowchart TD
+    A{Parent evaluated?} -->|No| B[Skip child]
+    A -->|Yes| C{Buggy side failed?}
+    C -->|No| D[Suppress report]
+    C -->|Yes| E[Discover Python cases or TypeScript suite]
+    E -->|No cases| D
+    E -->|Cases found| F[Judge against issue and retained documentation]
+    F --> G{Any confirmations with verified quotes?}
+    G -->|No| D
+    G -->|Python| H[Rerun retained named tests on both revisions]
+    G -->|TypeScript| I[Retain whole suite]
+    H --> J[Score filtered outcome]
+    I --> J
+```
+
+Pass/pass includes suppressed reports. The benchmark measures the full policy, including discovery failures. A quote alone cannot establish a reproduction.
+
+</details>
 
 ## Frozen benchmark results
 
@@ -44,6 +93,16 @@ Eleven Django `C1` suites failed on the buggy revision but yielded no recognized
 
 See the [paper](paper/main.pdf), [statistical report](paper/stats_report.md), [paired comparisons](paper/generated/analysis.json) and [failure counts](paper/generated/failure_modes.csv). The [blinded audit](paper/audit_sample.csv) contains 214 unlabeled judgments. Keep the key and unblinded case evidence away from raters.
 
+### Rebuild the dashboard and review a sample
+
+```powershell
+.venv\Scripts\python.exe bench/build_phase1.py
+# Optional, requires both local dataset slices
+.venv\Scripts\python.exe bench/build_phase1.py --review
+```
+
+The first command checks the explorer against the frozen summary and builds a standalone HTML file. The second creates [a separate 12-suite review packet](docs/review-protocol.md) under `bench/logs/review/`. Share only `review.html` with raters. The private key, model judgments and fixed-side results stay outside the form. This exercise leaves the paper's original audit unchanged.
+
 ### Reproduce from the frozen logs
 
 Run from the repository root with the project environment and Matplotlib/NumPy installed. The verifier also needs `bench/data/typescript_slice.jsonl`, the local `bench/.repo_cache/mui__material-ui.git` base revisions and the tree-sitter packages in `requirements.txt`. It does not download inputs, invoke models or execute generated tests. The second analysis command regenerates audit CSVs, so save future human labels separately first.
@@ -79,7 +138,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ./ # Replace with <owner>/blindspec@v1 after Marketplace publish
+      - uses: AkshayAlgoX/blindspec@v1.1-arxiv
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 ```
